@@ -37,8 +37,7 @@ export function ProductsTable({
   if (items.length === 0) {
     return (
       <p className="rounded-xl border border-border bg-surface p-6 text-sm text-muted">
-        No products yet. Import the fiker waga price sheet (create missing
-        products) or add one manually.
+        No products.
       </p>
     );
   }

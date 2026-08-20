@@ -5,15 +5,19 @@ import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
+import { CheckCircle2 } from "lucide-react";
 
 import { importExternalSales } from "@/lib/actions/import-sales";
 import { parseCnetSalesPdf } from "@/lib/actions/parse-cnet-pdf";
 import { PAYMENT_METHODS } from "@/lib/validations/sales";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  FileDropzone,
+  ImportPanel,
+  ImportStatChips,
+} from "@/components/ui/file-dropzone";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { formatEtb } from "@/lib/format";
 import type { CnetSalesReport } from "@/lib/parsers/cnet-sales-pdf";
 
@@ -21,8 +25,6 @@ type BranchOption = { id: string; name: string };
 
 const formSchema = z.object({
   branchId: z.string().min(1),
-  note: z.string().optional(),
-  csvText: z.string().optional(),
 });
 
 type ParsedLine = {
@@ -43,10 +45,6 @@ function parsePayment(raw?: string): (typeof PAYMENT_METHODS)[number] | undefine
   return undefined;
 }
 
-/**
- * CSV columns (header optional):
- * code, quantity [, unit_price] [, date] [, receipt] [, payment]
- */
 export function parseExternalSalesCsv(text: string): ParsedLine[] {
   const lines: ParsedLine[] = [];
   for (const raw of text.split(/\r?\n/)) {
@@ -100,11 +98,8 @@ export function previewImportStats(lines: ParsedLine[]) {
       revenueEstimate += line.unitPrice * line.quantity;
     }
     const key = line.externalReceipt?.trim();
-    if (key) {
-      receiptKeys.add(key);
-    } else {
-      loneLines += 1;
-    }
+    if (key) receiptKeys.add(key);
+    else loneLines += 1;
   }
 
   return {
@@ -112,9 +107,6 @@ export function previewImportStats(lines: ParsedLine[]) {
     saleCount: receiptKeys.size + loneLines,
     totalUnits,
     revenueEstimate,
-    hasPricelessLines: lines.some(
-      (l) => l.unitPrice == null || l.unitPrice <= 0,
-    ),
   };
 }
 
@@ -144,49 +136,30 @@ export function ImportSalesForm({
   const [fileName, setFileName] = useState<string | null>(null);
   const [parsing, setParsing] = useState(false);
   const [cnetReport, setCnetReport] = useState<CnetSalesReport | null>(null);
-  const [cnetReconcile, setCnetReconcile] = useState<{
-    status: "ok" | "warn" | "mismatch";
-    delta: number | null;
-    message: string;
-  } | null>(null);
   const [parsedLines, setParsedLines] = useState<ParsedLine[]>([]);
 
   const {
     register,
     handleSubmit,
-    watch,
-    setValue,
     formState: { isSubmitting },
   } = useForm({
     resolver: zodResolver(formSchema),
     defaultValues: {
       branchId: lockedBranchId ?? defaultBranchId ?? branches[0]?.id ?? "",
-      note: "",
-      csvText: "",
     },
   });
 
-  const csvText = watch("csvText") ?? "";
-
-  const preview = useMemo(() => {
-    if (parsedLines.length > 0) return parsedLines;
-    if (csvText.trim()) return parseExternalSalesCsv(csvText);
-    return [];
-  }, [parsedLines, csvText]);
-
-  const stats = useMemo(() => previewImportStats(preview), [preview]);
-
-  function clearCnet() {
-    setCnetReport(null);
-    setCnetReconcile(null);
-    setParsedLines([]);
-  }
+  const stats = useMemo(
+    () => previewImportStats(parsedLines),
+    [parsedLines],
+  );
 
   async function onFileChange(file: File | null) {
     setError(null);
     setOk(null);
     setFileName(null);
-    clearCnet();
+    setCnetReport(null);
+    setParsedLines([]);
     if (!file) return;
 
     const name = file.name.toLowerCase();
@@ -201,23 +174,14 @@ export function ImportSalesForm({
           return;
         }
         setCnetReport(result.report);
-        setCnetReconcile(result.reconcile);
         setParsedLines(result.lines);
-        setValue("csvText", "");
         setFileName(file.name);
-        if (!watch("note")) {
-          setValue(
-            "note",
-            `CNET POS ${result.report.reportDate ?? file.name}`,
-          );
-        }
         return;
       }
 
       if (name.endsWith(".csv") || name.endsWith(".txt")) {
         const text = await file.text();
-        setValue("csvText", text);
-        setParsedLines([]);
+        setParsedLines(parseExternalSalesCsv(text));
         setFileName(file.name);
         return;
       }
@@ -227,12 +191,11 @@ export function ImportSalesForm({
         const workbook = XLSX.read(buffer, { type: "array" });
         const sheet = workbook.Sheets[workbook.SheetNames[0]!];
         const csv = XLSX.utils.sheet_to_csv(sheet);
-        setValue("csvText", csv);
-        setParsedLines([]);
+        setParsedLines(parseExternalSalesCsv(csv));
         setFileName(file.name);
         return;
       }
-      setError("Use .pdf (CNET), .csv, .xlsx, or .xls");
+      setError("PDF, Excel, or CSV");
     } catch {
       setParsing(false);
       setError("Could not read file.");
@@ -242,23 +205,19 @@ export function ImportSalesForm({
   const onSubmit = handleSubmit(async (values) => {
     setError(null);
     setOk(null);
-    const lines =
-      parsedLines.length > 0
-        ? parsedLines
-        : parseExternalSalesCsv(values.csvText ?? "");
-    if (lines.length === 0) {
-      setError(
-        "No valid lines. Upload a CNET PDF or use: code,quantity[,unit_price][,date][,receipt][,payment]",
-      );
+    if (parsedLines.length === 0) {
+      setError("Drop a sales file first.");
       return;
     }
 
     const result = await importExternalSales({
       branchId: values.branchId,
-      note:
-        values.note ||
-        (fileName ? `Bulk sales ${fileName}` : "External POS import"),
-      lines: lines.map((l) => ({
+      note: fileName
+        ? `POS ${fileName}`
+        : cnetReport?.reportDate
+          ? `CNET ${cnetReport.reportDate}`
+          : "POS import",
+      lines: parsedLines.map((l) => ({
         code: l.code,
         quantity: l.quantity,
         unitPrice: l.unitPrice ?? null,
@@ -273,155 +232,85 @@ export function ImportSalesForm({
       return;
     }
 
-    const skip =
-      result.skipped && result.skipped.length > 0
-        ? ` Skipped: ${result.skipped.slice(0, 6).join(", ")}.`
-        : "";
-    const linesNote =
-      result.lineCount != null && result.lineCount !== result.imported
-        ? ` (${result.lineCount} lines)`
-        : "";
-
-    let reconcileNote = "";
-    if (cnetReport?.subTotal != null && result.totalRevenue != null) {
-      const delta =
-        Math.round((result.totalRevenue - cnetReport.subTotal) * 100) / 100;
-      reconcileNote =
-        Math.abs(delta) <= 0.05
-          ? ` Reconciled with PDF Sub Total ${formatEtb(cnetReport.subTotal)}.`
-          : ` Imported ${formatEtb(result.totalRevenue)} vs PDF Sub Total ${formatEtb(cnetReport.subTotal)} (Δ ${formatEtb(delta)}).`;
-    }
-
     setOk(
-      `Imported ${result.imported} sale${result.imported === 1 ? "" : "s"}${linesNote}${
+      `${result.imported} sale(s)${
         result.totalRevenue != null
           ? ` · ${formatEtb(result.totalRevenue)}`
           : ""
-      }. Stock deducted.${reconcileNote}${skip}`,
+      }`,
     );
     router.refresh();
   });
 
-  const reconcileColor =
-    cnetReconcile?.status === "ok"
-      ? "text-success"
-      : cnetReconcile?.status === "warn"
-        ? "text-warning"
-        : "text-danger";
-
   return (
-    <form onSubmit={onSubmit} className="space-y-4">
-      {!lockedBranchId && (
-        <div className="space-y-2">
-          <Label>Shop</Label>
-          <Select {...register("branchId")}>
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </Select>
-        </div>
-      )}
+    <ImportPanel title="Sales">
+      <form onSubmit={onSubmit} className="space-y-4">
+        {!lockedBranchId && (
+          <div className="space-y-2">
+            <Label>Shop</Label>
+            <Select {...register("branchId")}>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
 
-      <div className="space-y-2">
-        <Label>Upload CNET PDF, CSV, or Excel</Label>
-        <Input
-          type="file"
+        <FileDropzone
           accept=".pdf,.csv,.xlsx,.xls,application/pdf,text/csv"
-          onChange={(e) => {
-            void onFileChange(e.target.files?.[0] ?? null);
+          icon="pdf"
+          hint="CNET PDF · Excel · CSV"
+          fileName={fileName}
+          disabled={parsing}
+          onFile={(f) => {
+            void onFileChange(f);
           }}
         />
-        {parsing && (
-          <p className="text-xs text-muted">Reading CNET PDF…</p>
+
+        {parsing && <p className="text-xs text-muted">Reading…</p>}
+
+        {parsedLines.length > 0 && (
+          <ImportStatChips
+            items={[
+              { label: "Sales", value: stats.saleCount },
+              { label: "Lines", value: stats.lineCount },
+              { label: "Units", value: stats.totalUnits },
+              {
+                label: "Total",
+                value:
+                  stats.revenueEstimate > 0
+                    ? formatEtb(stats.revenueEstimate)
+                    : "—",
+              },
+              ...(cnetReport?.subTotal != null
+                ? [
+                    {
+                      label: "PDF",
+                      value: formatEtb(cnetReport.subTotal),
+                    },
+                  ]
+                : []),
+            ]}
+          />
         )}
-        {fileName && !parsing && (
-          <p className="text-xs text-success">Loaded: {fileName}</p>
+
+        {error && <p className="text-sm text-danger">{error}</p>}
+        {ok && (
+          <p className="flex items-center gap-1.5 text-sm text-success">
+            <CheckCircle2 className="h-4 w-4" />
+            {ok}
+          </p>
         )}
-      </div>
 
-      {cnetReport && cnetReconcile && (
-        <div className="space-y-1 rounded-xl border border-border bg-page/60 px-3 py-2 text-xs">
-          <p className="font-medium text-[#0F1B33]">
-            CNET report
-            {cnetReport.reportDate ? ` · ${cnetReport.reportDate}` : ""}
-          </p>
-          <p className="text-muted">
-            {cnetReport.lines.length} articles · {cnetReport.totalUnits} units
-            {cnetReport.subTotal != null
-              ? ` · Sub Total ${formatEtb(cnetReport.subTotal)}`
-              : ""}
-            {cnetReport.tax != null ? ` · Tax ${formatEtb(cnetReport.tax)}` : ""}
-            {cnetReport.grandTotal != null
-              ? ` · Grand Total ${formatEtb(cnetReport.grandTotal)}`
-              : ""}
-          </p>
-          <p className={reconcileColor}>{cnetReconcile.message}</p>
-          <p className="text-muted">
-            Import uses pre-tax article totals (Sub Total). Grand Total includes
-            VAT for reference only.
-          </p>
-        </div>
-      )}
-
-      <div className="space-y-2">
-        <Label>Or paste CSV</Label>
-        <p className="text-xs text-muted">
-          Columns:{" "}
-          <code className="text-secondary">
-            code, quantity [, unit_price] [, date] [, receipt] [, payment]
-          </code>
-          . Prefer CNET PDF for daily shop POS exports.
-        </p>
-        <Textarea
-          rows={6}
-          className="font-mono text-xs"
-          {...register("csvText", {
-            onChange: () => {
-              clearCnet();
-            },
-          })}
-        />
-      </div>
-
-      <div className="space-y-2">
-        <Label>Batch note (optional)</Label>
-        <Input {...register("note")} placeholder="Daily POS export" />
-      </div>
-
-      {preview.length > 0 && (
-        <div className="rounded-xl border border-border bg-page/60 px-3 py-2 text-xs text-muted">
-          <p className="font-medium text-[#0F1B33]">
-            Ready: {stats.saleCount} sale{stats.saleCount === 1 ? "" : "s"} ·{" "}
-            {stats.lineCount} line{stats.lineCount === 1 ? "" : "s"} ·{" "}
-            {stats.totalUnits} unit{stats.totalUnits === 1 ? "" : "s"}
-          </p>
-          <p className="mt-0.5">
-            Revenue estimate:{" "}
-            {stats.revenueEstimate > 0
-              ? formatEtb(stats.revenueEstimate)
-              : "—"}
-            {stats.hasPricelessLines
-              ? " (missing unit prices use product sell price on import)"
-              : ""}
-            {cnetReport?.subTotal != null && stats.revenueEstimate > 0
-              ? Math.abs(stats.revenueEstimate - cnetReport.subTotal) <= 0.05
-                ? " · matches PDF Sub Total"
-                : ` · PDF Sub Total ${formatEtb(cnetReport.subTotal)}`
-              : ""}
-          </p>
-        </div>
-      )}
-      {error && <p className="text-sm text-danger">{error}</p>}
-      {ok && <p className="text-sm text-success">{ok}</p>}
-
-      <Button
-        type="submit"
-        disabled={isSubmitting || parsing || branches.length === 0}
-      >
-        {isSubmitting ? "Importing..." : "Import bulk sales"}
-      </Button>
-    </form>
+        <Button
+          type="submit"
+          disabled={isSubmitting || parsing || parsedLines.length === 0}
+        >
+          {isSubmitting ? "Importing…" : "Import"}
+        </Button>
+      </form>
+    </ImportPanel>
   );
 }

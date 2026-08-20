@@ -2,12 +2,16 @@
 
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type FormEvent } from "react";
+import { CheckCircle2, PackagePlus } from "lucide-react";
 
 import { importProductPrices } from "@/lib/actions/import-prices";
 import { parsePriceSheetArrayBuffer } from "@/lib/parsers/price-sheet";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import {
+  FileDropzone,
+  ImportPanel,
+  ImportStatChips,
+} from "@/components/ui/file-dropzone";
 import { formatEtb } from "@/lib/format";
 
 type PreviewRow = {
@@ -42,22 +46,20 @@ export function ImportPricesForm() {
     if (!file) return;
     const name = file.name.toLowerCase();
     if (!name.endsWith(".xlsx") && !name.endsWith(".xls")) {
-      setError("Use an Excel price sheet (.xlsx).");
+      setError("Excel only (.xlsx)");
       return;
     }
     try {
       const buffer = await file.arrayBuffer();
       const parsed = await parsePriceSheetArrayBuffer(buffer);
       if (parsed.length === 0) {
-        setError(
-          "No price rows found. Expected columns: code + buy price (left) and code + sell price (right).",
-        );
+        setError("No price rows found.");
         return;
       }
       setRows(parsed);
       setFileName(file.name);
     } catch {
-      setError("Could not read Excel file.");
+      setError("Could not read file.");
     }
   }
 
@@ -66,7 +68,7 @@ export function ImportPricesForm() {
     setError(null);
     setOk(null);
     if (rows.length === 0) {
-      setError("Upload a price sheet first.");
+      setError("Drop a file first.");
       return;
     }
     setSubmitting(true);
@@ -86,87 +88,73 @@ export function ImportPricesForm() {
     }
 
     const parts: string[] = [];
-    if (result.created) parts.push(`Created ${result.created} product(s)`);
-    if (result.updated != null) parts.push(`updated ${result.updated} price(s)`);
-    const skip =
-      result.skipped && result.skipped.length > 0
-        ? ` Skipped: ${result.skipped.slice(0, 8).join(", ")}${
-            result.skipped.length > 8 ? "…" : ""
-          }.`
-        : "";
-    setOk(`${parts.join(" · ") || "Done"}.${skip}`);
+    if (result.created) parts.push(`${result.created} new`);
+    if (result.updated != null) parts.push(`${result.updated} updated`);
+    setOk(parts.join(" · ") || "Done");
     router.refresh();
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4">
-      <div className="space-y-2">
-        <Label>Upload price Excel (fiker waga)</Label>
-        <p className="text-xs text-muted">
-          Left = buy / store exit price. Right = shop sell price. With “Create
-          missing” on, unknown codes are added to the catalog automatically.
-        </p>
-        <Input
-          type="file"
+    <ImportPanel title="Prices">
+      <form onSubmit={onSubmit} className="space-y-4">
+        <FileDropzone
           accept=".xlsx,.xls"
-          onChange={(e) => {
-            void onFileChange(e.target.files?.[0] ?? null);
+          icon="sheet"
+          hint=".xlsx"
+          fileName={fileName}
+          onFile={(f) => {
+            void onFileChange(f);
           }}
         />
-        {fileName && (
-          <p className="text-xs text-success">Loaded: {fileName}</p>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="rounded"
+            checked={createMissing}
+            onChange={(e) => setCreateMissing(e.target.checked)}
+          />
+          <PackagePlus className="h-4 w-4 text-muted" aria-hidden />
+          <span>Create missing products</span>
+        </label>
+
+        {rows.length > 0 && (
+          <div className="space-y-2">
+            <ImportStatChips
+              items={[
+                { label: "Codes", value: stats.total },
+                { label: "Both", value: stats.both },
+                { label: "Buy", value: stats.withBuy },
+                { label: "Sell", value: stats.withSell },
+              ]}
+            />
+            <ul className="max-h-36 space-y-0.5 overflow-y-auto rounded-lg border border-border bg-page/50 px-3 py-2 font-mono text-xs text-muted">
+              {rows.slice(0, 10).map((r) => (
+                <li key={r.code}>
+                  {r.code}
+                  {r.buyingPrice != null ? ` · ${formatEtb(r.buyingPrice)}` : ""}
+                  {r.sellingPrice != null
+                    ? ` → ${formatEtb(r.sellingPrice)}`
+                    : ""}
+                </li>
+              ))}
+              {rows.length > 10 && <li>…{rows.length - 10} more</li>}
+            </ul>
+          </div>
         )}
-      </div>
 
-      <label className="flex items-start gap-2 text-sm">
-        <input
-          type="checkbox"
-          className="mt-1 rounded"
-          checked={createMissing}
-          onChange={(e) => setCreateMissing(e.target.checked)}
-        />
-        <span>
-          <span className="font-medium">Create missing products</span>
-          <span className="block text-xs text-muted">
-            Adds each unknown code as a product (Kids / Ladies / Male from
-            code prefix) with buy &amp; sell prices.
-          </span>
-        </span>
-      </label>
-
-      {rows.length > 0 && (
-        <div className="rounded-xl border border-border bg-page/60 px-3 py-2 text-xs text-muted">
-          <p className="font-medium text-[#0F1B33]">
-            Ready: {stats.total} codes · {stats.both} with both prices ·{" "}
-            {stats.withBuy} buy · {stats.withSell} sell
+        {error && <p className="text-sm text-danger">{error}</p>}
+        {ok && (
+          <p className="flex items-center gap-1.5 text-sm text-success">
+            <CheckCircle2 className="h-4 w-4" />
+            {ok}
           </p>
-          <ul className="mt-2 max-h-40 space-y-0.5 overflow-y-auto font-mono">
-            {rows.slice(0, 12).map((r) => (
-              <li key={r.code}>
-                {r.code}
-                {r.buyingPrice != null ? ` · buy ${formatEtb(r.buyingPrice)}` : ""}
-                {r.sellingPrice != null
-                  ? ` · sell ${formatEtb(r.sellingPrice)}`
-                  : ""}
-              </li>
-            ))}
-            {rows.length > 12 && (
-              <li className="text-muted">…and {rows.length - 12} more</li>
-            )}
-          </ul>
-        </div>
-      )}
+        )}
 
-      {error && <p className="text-sm text-danger">{error}</p>}
-      {ok && <p className="text-sm text-success">{ok}</p>}
-
-      <Button type="submit" disabled={submitting || rows.length === 0}>
-        {submitting
-          ? "Importing…"
-          : createMissing
-            ? "Import catalog + prices"
-            : "Import prices only"}
-      </Button>
-    </form>
+        <Button type="submit" disabled={submitting || rows.length === 0}>
+          {submitting ? "Importing…" : "Import"}
+        </Button>
+      </form>
+    </ImportPanel>
   );
 }

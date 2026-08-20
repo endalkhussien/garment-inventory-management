@@ -15,6 +15,7 @@ import {
 } from "@/lib/parse-import-file";
 import { manualRestockSchema } from "@/lib/validations/restock";
 import { Button } from "@/components/ui/button";
+import { FileDropzone } from "@/components/ui/file-dropzone";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -253,50 +254,32 @@ export function RestockForms({
             </div>
           )}
 
-          <div className="rounded-xl border border-border bg-page/60 p-4 space-y-3">
-            <div>
-              <p className="text-sm font-medium">1. Download product template</p>
-              <p className="mt-1 text-xs text-muted">
-                Excel lists every product the same way they are created in the
-                catalog (code, name, size, color). Fill only the{" "}
-                <code className="text-secondary">quantity</code> column for
-                items you received.
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="secondary" asChild>
               <a href="/api/export/restock-template" download>
                 <Download className="mr-2 h-4 w-4" />
-                Download restock template
+                Template
               </a>
             </Button>
           </div>
 
-          <div className="space-y-2">
-            <Label>2. Upload filled file</Label>
-            <p className="text-xs text-muted">
-              Accepts the template as .xlsx, .xls, or .csv. Rows with blank or
-              zero quantity are skipped.
-            </p>
-            <Input
-              type="file"
-              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-              onChange={(e) => {
-                void onFileChange(e.target.files?.[0] ?? null);
-              }}
-            />
-            {fileName && (
-              <p className="text-xs text-success">
-                Loaded: {fileName} · {fileLines.length} line(s) with quantity
-              </p>
-            )}
-          </div>
+          <FileDropzone
+            accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            icon="sheet"
+            hint=".xlsx · .csv"
+            fileName={
+              fileName
+                ? `${fileName} · ${fileLines.length} lines`
+                : null
+            }
+            onFile={(f) => {
+              void onFileChange(f);
+            }}
+          />
 
           <div className="space-y-2">
-            <Label>Note (optional)</Label>
-            <Input
-              {...importForm.register("note")}
-              placeholder="e.g. Weekly warehouse delivery"
-            />
+            <Label>Note</Label>
+            <Input {...importForm.register("note")} placeholder="Optional" />
           </div>
 
           {importError && (
@@ -311,9 +294,7 @@ export function RestockForms({
               importForm.formState.isSubmitting || fileLines.length === 0
             }
           >
-            {importForm.formState.isSubmitting
-              ? "Importing..."
-              : "Import into stock"}
+            {importForm.formState.isSubmitting ? "Importing…" : "Import"}
           </Button>
         </form>
       )}

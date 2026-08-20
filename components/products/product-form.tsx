@@ -218,7 +218,7 @@ export function ProductForm(props: ProductFormProps) {
               placeholder="0"
             />
             <p className="text-xs text-muted">
-              Optional. 0 = add stock later from Restock.
+              Optional.
             </p>
             {"openingQuantity" in errors && errors.openingQuantity && (
               <p className="text-xs text-danger">
@@ -243,12 +243,8 @@ export function ProductForm(props: ProductFormProps) {
 
         <details className="rounded-lg border border-border p-3">
           <summary className="cursor-pointer text-sm font-medium">
-            More options (size, color, SKU, notes)
+            More options
           </summary>
-          <p className="mt-1 text-xs text-muted">
-            Leave size/color blank for one default variant — matches CNET
-            article codes.
-          </p>
           <div className="mt-3 grid gap-4 md:grid-cols-3">
             <div className="space-y-2">
               <Label htmlFor="size">Size</Label>
@@ -285,12 +281,6 @@ export function ProductForm(props: ProductFormProps) {
           </div>
         </details>
 
-        {shopMode && (
-          <p className="text-xs text-muted">
-            Cost (buy) price is set by admin. You can change sell price anytime
-            on the product list.
-          </p>
-        )}
         {serverError && <p className="text-sm text-danger">{serverError}</p>}
         <div className="flex gap-2">
           <Button
