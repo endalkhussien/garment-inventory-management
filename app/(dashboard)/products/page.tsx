@@ -152,10 +152,11 @@ export default async function ProductsPage({
       {admin && (
         <Card>
           <h2 className="mb-1 text-sm font-semibold">
-            Import buying &amp; selling prices
+            Import catalog &amp; prices
           </h2>
           <p className="mb-4 text-xs text-muted">
-            Upload the shop price Excel (buy left, sell right). Same tool as{" "}
+            Upload <strong>fiker waga.xlsx</strong> to create products and set
+            buy/sell prices. Or open{" "}
             <Link
               href="/shops/import?type=prices"
               className="text-secondary underline"

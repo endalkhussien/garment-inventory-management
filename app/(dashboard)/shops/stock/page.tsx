@@ -21,7 +21,12 @@ import {
 export default async function ShopStockPage({
   searchParams,
 }: {
-  searchParams?: { branchId?: string; category?: string; status?: string };
+  searchParams?: {
+    branchId?: string;
+    category?: string;
+    status?: string;
+    page?: string;
+  };
 }) {
   const session = await requireSession();
   const shopOnly = isShopRole(session.user.role.name);
@@ -48,36 +53,60 @@ export default async function ShopStockPage({
       ? { id: lockedBranchId ?? "__none__" }
       : { isActive: true, isShop: true },
     orderBy: { name: "asc" },
+    select: { id: true, name: true },
   });
 
   const branchId = shopOnly
     ? lockedBranchId ?? undefined
-    : searchParams?.branchId || branches[0]?.id;
+    : searchParams?.branchId &&
+        branches.some((b) => b.id === searchParams.branchId)
+      ? searchParams.branchId
+      : undefined;
+
+  const pageSize = 100;
+  const page = Math.max(1, Number(searchParams?.page) || 1);
 
   const stocksRaw = await prisma.finishedGoodsStock.findMany({
     where: {
       ...(branchId ? { branchId } : { branch: { isShop: true } }),
-      ...(categoryId
-        ? { variant: { product: { categoryId } } }
-        : {}),
+      ...(categoryId ? { variant: { product: { categoryId } } } : {}),
     },
-    include: {
+    select: {
+      id: true,
+      quantity: true,
+      reorderAt: true,
+      variantId: true,
+      branchId: true,
       variant: {
-        include: { product: { include: { category: true } } },
+        select: {
+          size: true,
+          color: true,
+          sku: true,
+          product: {
+            select: {
+              name: true,
+              code: true,
+              category: { select: { name: true } },
+            },
+          },
+        },
       },
-      branch: true,
+      branch: { select: { name: true } },
     },
     orderBy: { updatedAt: "desc" },
   });
 
-  const stocks =
+  const lowAll = stocksRaw.filter((s) => s.quantity <= s.reorderAt);
+  const stocksFiltered =
     status === "low"
-      ? stocksRaw.filter((s) => s.quantity <= s.reorderAt)
+      ? lowAll
       : status === "ok"
         ? stocksRaw.filter((s) => s.quantity > s.reorderAt)
         : stocksRaw;
 
-  const low = stocksRaw.filter((s) => s.quantity <= s.reorderAt);
+  const totalFiltered = stocksFiltered.length;
+  const stocks = stocksFiltered.slice((page - 1) * pageSize, page * pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
 
   const queryBase = {
     branchId: shopOnly ? undefined : branchId,
@@ -103,16 +132,33 @@ export default async function ShopStockPage({
       </div>
 
       {!shopOnly && (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium uppercase tracking-wide text-muted">
+            Shop
+          </span>
+          <Link
+            href={hrefWithQuery("/shops/stock", queryBase, {
+              branchId: undefined,
+              page: undefined,
+            })}
+            className={`rounded-lg px-3 py-1.5 text-sm ${
+              !branchId
+                ? "bg-primary text-on-primary"
+                : "bg-page text-muted"
+            }`}
+          >
+            All shops
+          </Link>
           {branches.map((b) => (
             <Link
               key={b.id}
               href={hrefWithQuery("/shops/stock", queryBase, {
                 branchId: b.id,
+                page: undefined,
               })}
               className={`rounded-lg px-3 py-1.5 text-sm ${
                 b.id === branchId
-                  ? "bg-primary text-on-primary"
+                  ? "bg-primary/15 text-primary"
                   : "bg-page text-muted"
               }`}
             >
@@ -140,19 +186,19 @@ export default async function ShopStockPage({
         <Card>
           <p className="text-xs uppercase text-muted">Lines</p>
           <p className="mt-1 text-xl font-semibold tabular-nums">
-            {stocks.length}
+            {totalFiltered}
           </p>
         </Card>
         <Card>
           <p className="text-xs uppercase text-muted">Units</p>
           <p className="mt-1 text-xl font-semibold tabular-nums">
-            {stocks.reduce((sum, s) => sum + s.quantity, 0)}
+            {stocksFiltered.reduce((sum, s) => sum + s.quantity, 0)}
           </p>
         </Card>
         <Card>
           <p className="text-xs uppercase text-muted">Low stock</p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-warning">
-            {low.length}
+            {lowAll.length}
           </p>
         </Card>
       </div>
@@ -235,6 +281,36 @@ export default async function ShopStockPage({
           </tbody>
         </table>
       </Card>
+
+      {totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted">
+          <span>
+            Page {page} of {totalPages} · {totalFiltered} lines
+          </span>
+          <div className="flex gap-2">
+            {page > 1 && (
+              <Link
+                className="rounded-lg border border-border px-3 py-1.5 text-secondary"
+                href={hrefWithQuery("/shops/stock", queryBase, {
+                  page: String(page - 1),
+                })}
+              >
+                Previous
+              </Link>
+            )}
+            {page < totalPages && (
+              <Link
+                className="rounded-lg border border-border px-3 py-1.5 text-secondary"
+                href={hrefWithQuery("/shops/stock", queryBase, {
+                  page: String(page + 1),
+                })}
+              >
+                Next
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

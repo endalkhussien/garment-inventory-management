@@ -114,7 +114,9 @@ export async function createProductWithVariant(
   const color = normalizeVariantAttr(data.color);
   const sku =
     emptyToNull(data.sku) ??
-    `${code}-${size}-${color}`.replace(/\s+/g, "-").toUpperCase();
+    (size === "—" && color === "—"
+      ? code
+      : `${code}-${size}-${color}`.replace(/\s+/g, "-").toUpperCase());
 
   // Shops never set cost — admin fills buying price later.
   const buyingPrice = shopUser

@@ -1,8 +1,9 @@
 import Link from "next/link";
 
+import { InlinePriceEditor } from "@/components/products/inline-price-editor";
 import { ProductRowActions } from "@/components/products/product-row-actions";
 import { Badge } from "@/components/ui/badge";
-import { formatEtb, toNumber } from "@/lib/format";
+import { toNumber } from "@/lib/format";
 
 type ProductRow = {
   id: string;
@@ -25,15 +26,19 @@ type ProductRow = {
 export function ProductsTable({
   items,
   showCost = true,
+  editablePrices = true,
 }: {
   items: ProductRow[];
   /** Admin sees buy price & margin; shops do not. */
   showCost?: boolean;
+  /** Inline edit sell (and buy when showCost). */
+  editablePrices?: boolean;
 }) {
   if (items.length === 0) {
     return (
       <p className="rounded-xl border border-border bg-surface p-6 text-sm text-muted">
-        No products in this list.
+        No products yet. Import the fiker waga price sheet (create missing
+        products) or add one manually.
       </p>
     );
   }
@@ -93,12 +98,36 @@ export function ProductsTable({
                   )}
                 </td>
                 {showCost && (
-                  <td className="px-3 py-3 font-data tabular-nums">
-                    {formatEtb(buy)}
+                  <td className="px-3 py-3">
+                    {editablePrices && v ? (
+                      <InlinePriceEditor
+                        variantId={v.id}
+                        value={buy}
+                        kind="buy"
+                      />
+                    ) : (
+                      <span className="font-data tabular-nums">
+                        {buy.toLocaleString("en-ET", {
+                          minimumFractionDigits: 2,
+                        })}
+                      </span>
+                    )}
                   </td>
                 )}
-                <td className="px-3 py-3 font-data tabular-nums">
-                  {formatEtb(sell)}
+                <td className="px-3 py-3">
+                  {editablePrices && v ? (
+                    <InlinePriceEditor
+                      variantId={v.id}
+                      value={sell}
+                      kind="sell"
+                    />
+                  ) : (
+                    <span className="font-data tabular-nums">
+                      {sell.toLocaleString("en-ET", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </span>
+                  )}
                 </td>
                 {showCost && (
                   <td className="px-3 py-3">

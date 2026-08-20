@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const importPriceLineSchema = z.object({
   code: z.string().trim().min(1, "Code is required"),
+  name: z.string().trim().optional().nullable(),
   buyingPrice: z
     .number({ error: "Enter a valid buying price" })
     .min(0)
@@ -15,6 +16,7 @@ export const importPriceLineSchema = z.object({
 });
 
 export const importPricesSchema = z.object({
+  createMissing: z.boolean().optional(),
   lines: z
     .array(importPriceLineSchema)
     .min(1, "Add at least one price line")

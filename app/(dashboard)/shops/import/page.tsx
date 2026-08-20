@@ -124,11 +124,11 @@ export default async function BulkImportPage({
           ) : type === "prices" ? (
             <>
               <h2 className="mb-1 text-sm font-semibold">
-                Import buying &amp; selling prices
+                Import catalog &amp; prices
               </h2>
               <p className="mb-4 text-xs text-muted">
-                Excel with left buy prices and right sell prices (e.g. shop
-                “waga” sheet). Updates all variants for each product code.
+                Excel with left buy prices and right sell prices (fiker waga).
+                Turn on “Create missing products” to fill the catalog.
               </p>
               <ImportPricesForm />
             </>

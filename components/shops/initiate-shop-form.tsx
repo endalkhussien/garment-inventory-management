@@ -12,7 +12,8 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [createLogin, setCreateLogin] = useState(true);
+  const [createLogin, setCreateLogin] = useState(false);
+  const [name, setName] = useState("");
 
   return (
     <form
@@ -41,9 +42,10 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
       }}
     >
       <div>
-        <h2 className="text-sm font-semibold">Shop details</h2>
+        <h2 className="text-sm font-semibold">New shop</h2>
         <p className="mt-1 text-xs text-muted">
-          Opens a retail location linked to HQ warehouse for stock orders.
+          Only a name is required. Code is filled for you — change it if you
+          want. Add a login later from the shop page if needed.
         </p>
       </div>
 
@@ -55,6 +57,8 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
             required
             placeholder="Bole Retail Shop"
             autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
           />
         </div>
         <div className="space-y-1">
@@ -65,7 +69,6 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
             defaultValue={suggestedCode}
             placeholder="SHOP2"
           />
-          <p className="text-xs text-muted">Short unique ID (e.g. SHOP2).</p>
         </div>
         <div className="space-y-1 md:col-span-2">
           <Label>Address (optional)</Label>
@@ -82,10 +85,10 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
             onChange={(e) => setCreateLogin(e.target.checked)}
           />
           <span>
-            <span className="font-medium">Create shop login now</span>
+            <span className="font-medium">Also create shop login</span>
             <span className="block text-xs text-muted">
-              Unique username + password. Staff can change the password after
-              signing in under My account.
+              Optional. You can add staff logins anytime from the shop detail
+              page.
             </span>
           </span>
         </label>
@@ -97,7 +100,8 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
               <Input
                 name="staffName"
                 required={createLogin}
-                placeholder="Sara — Bole counter"
+                placeholder={name ? `${name} staff` : "Counter staff"}
+                defaultValue={name ? `${name} staff` : undefined}
               />
             </div>
             <div className="space-y-1">
@@ -108,9 +112,6 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
                 autoComplete="off"
                 placeholder="bole_shop"
               />
-              <p className="text-xs text-muted">
-                Letters, numbers, . _ - · no spaces
-              </p>
             </div>
             <div className="space-y-1">
               <Label>Temporary password</Label>
@@ -118,9 +119,9 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
                 name="password"
                 type="password"
                 required={createLogin}
-                minLength={6}
+                minLength={8}
                 autoComplete="new-password"
-                placeholder="At least 6 characters"
+                placeholder="At least 8 characters"
               />
             </div>
           </div>
@@ -130,7 +131,7 @@ export function InitiateShopForm({ suggestedCode }: { suggestedCode: string }) {
       {error && <p className="text-sm text-danger">{error}</p>}
 
       <Button type="submit" disabled={pending}>
-        {pending ? "Opening shop..." : "Initiate shop"}
+        {pending ? "Creating…" : "Create shop"}
       </Button>
     </form>
   );

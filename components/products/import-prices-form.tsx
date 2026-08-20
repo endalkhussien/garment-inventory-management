@@ -22,6 +22,7 @@ export function ImportPricesForm() {
   const [ok, setOk] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [rows, setRows] = useState<PreviewRow[]>([]);
+  const [createMissing, setCreateMissing] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const stats = useMemo(() => {
@@ -70,6 +71,7 @@ export function ImportPricesForm() {
     }
     setSubmitting(true);
     const result = await importProductPrices({
+      createMissing,
       lines: rows.map((r) => ({
         code: r.code,
         buyingPrice: r.buyingPrice,
@@ -83,25 +85,26 @@ export function ImportPricesForm() {
       return;
     }
 
+    const parts: string[] = [];
+    if (result.created) parts.push(`Created ${result.created} product(s)`);
+    if (result.updated != null) parts.push(`updated ${result.updated} price(s)`);
     const skip =
       result.skipped && result.skipped.length > 0
         ? ` Skipped: ${result.skipped.slice(0, 8).join(", ")}${
             result.skipped.length > 8 ? "…" : ""
           }.`
         : "";
-    setOk(
-      `Updated ${result.updated} variant price(s).${skip}`,
-    );
+    setOk(`${parts.join(" · ") || "Done"}.${skip}`);
     router.refresh();
   }
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
       <div className="space-y-2">
-        <Label>Upload price Excel</Label>
+        <Label>Upload price Excel (fiker waga)</Label>
         <p className="text-xs text-muted">
-          Left: buy / store exit price. Right: shop selling price. Codes must
-          match the product catalog (e.g. k13, m78).
+          Left = buy / store exit price. Right = shop sell price. With “Create
+          missing” on, unknown codes are added to the catalog automatically.
         </p>
         <Input
           type="file"
@@ -114,6 +117,22 @@ export function ImportPricesForm() {
           <p className="text-xs text-success">Loaded: {fileName}</p>
         )}
       </div>
+
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-1 rounded"
+          checked={createMissing}
+          onChange={(e) => setCreateMissing(e.target.checked)}
+        />
+        <span>
+          <span className="font-medium">Create missing products</span>
+          <span className="block text-xs text-muted">
+            Adds each unknown code as a product (Kids / Ladies / Male from
+            code prefix) with buy &amp; sell prices.
+          </span>
+        </span>
+      </label>
 
       {rows.length > 0 && (
         <div className="rounded-xl border border-border bg-page/60 px-3 py-2 text-xs text-muted">
@@ -142,7 +161,11 @@ export function ImportPricesForm() {
       {ok && <p className="text-sm text-success">{ok}</p>}
 
       <Button type="submit" disabled={submitting || rows.length === 0}>
-        {submitting ? "Updating prices…" : "Import prices"}
+        {submitting
+          ? "Importing…"
+          : createMissing
+            ? "Import catalog + prices"
+            : "Import prices only"}
       </Button>
     </form>
   );

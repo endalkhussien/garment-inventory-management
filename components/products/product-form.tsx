@@ -208,18 +208,6 @@ export function ProductForm(props: ProductFormProps) {
             )}
           </div>
           <div className="space-y-2">
-            <Label htmlFor="size">Size (optional)</Label>
-            <Input id="size" {...register("size")} placeholder="S / M / L" />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="color">Color (optional)</Label>
-            <Input id="color" {...register("color")} />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="sku">SKU</Label>
-            <Input id="sku" {...register("sku")} placeholder="Optional" />
-          </div>
-          <div className="space-y-2">
             <Label htmlFor="openingQuantity">Opening stock qty</Label>
             <Input
               id="openingQuantity"
@@ -230,7 +218,7 @@ export function ProductForm(props: ProductFormProps) {
               placeholder="0"
             />
             <p className="text-xs text-muted">
-              Units to add now (0 = none). Use Stock page later to add more.
+              Optional. 0 = add stock later from Restock.
             </p>
             {"openingQuantity" in errors && errors.openingQuantity && (
               <p className="text-xs text-danger">
@@ -249,27 +237,58 @@ export function ProductForm(props: ProductFormProps) {
                   </option>
                 ))}
               </Select>
-              <p className="text-xs text-muted">
-                Required only if opening qty is greater than 0.
-              </p>
             </div>
           )}
-          <div className="space-y-2 md:col-span-2">
-            <Label htmlFor="garmentInfo">Notes</Label>
-            <Input
-              id="garmentInfo"
-              {...register("garmentInfo")}
-              placeholder="Optional"
-            />
-          </div>
-          <div className="space-y-2 md:col-span-2">
-            <Label htmlFor="description">Details</Label>
-            <Textarea id="description" rows={2} {...register("description")} />
-          </div>
         </div>
+
+        <details className="rounded-lg border border-border p-3">
+          <summary className="cursor-pointer text-sm font-medium">
+            More options (size, color, SKU, notes)
+          </summary>
+          <p className="mt-1 text-xs text-muted">
+            Leave size/color blank for one default variant — matches CNET
+            article codes.
+          </p>
+          <div className="mt-3 grid gap-4 md:grid-cols-3">
+            <div className="space-y-2">
+              <Label htmlFor="size">Size</Label>
+              <Input id="size" {...register("size")} placeholder="Optional" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="color">Color</Label>
+              <Input id="color" {...register("color")} placeholder="Optional" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="sku">SKU</Label>
+              <Input
+                id="sku"
+                {...register("sku")}
+                placeholder="Defaults to code"
+              />
+            </div>
+            <div className="space-y-2 md:col-span-3">
+              <Label htmlFor="garmentInfo">Notes</Label>
+              <Input
+                id="garmentInfo"
+                {...register("garmentInfo")}
+                placeholder="Optional"
+              />
+            </div>
+            <div className="space-y-2 md:col-span-3">
+              <Label htmlFor="description">Details</Label>
+              <Textarea
+                id="description"
+                rows={2}
+                {...register("description")}
+              />
+            </div>
+          </div>
+        </details>
+
         {shopMode && (
           <p className="text-xs text-muted">
-            Cost price is set by admin. Enter sell price only.
+            Cost (buy) price is set by admin. You can change sell price anytime
+            on the product list.
           </p>
         )}
         {serverError && <p className="text-sm text-danger">{serverError}</p>}
