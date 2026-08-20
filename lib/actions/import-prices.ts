@@ -125,10 +125,9 @@ export async function importProductPrices(
             continue;
           }
 
-          let { product: matchedProduct, variants } = await findVariantsForCode(
-            tx,
-            line.code,
-          );
+          const found = await findVariantsForCode(tx, line.code);
+          const matchedProduct = found.product;
+          let variants = found.variants;
 
           if (variants.length === 0 && matchedProduct) {
             const buy = line.buyingPrice ?? 0;
