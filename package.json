@@ -34,6 +34,7 @@
     "react-hook-form": "^7.82.0",
     "recharts": "^2.15.4",
     "tailwind-merge": "^3.6.0",
+    "unpdf": "^1.7.0",
     "xlsx": "^0.18.5",
     "zod": "^4.4.3"
   },

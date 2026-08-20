@@ -2,11 +2,12 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 
 import { CategoryFilterChips } from "@/components/filters/category-filter-chips";
+import { ImportPricesForm } from "@/components/products/import-prices-form";
 import { ProductsTable } from "@/components/products/products-table";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { prisma } from "@/lib/prisma";
-import { isShopRole, requireAdminOrShop } from "@/lib/rbac";
+import { isAdminRole, isShopRole, requireAdminOrShop } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 
 export default async function ProductsPage({
@@ -16,6 +17,7 @@ export default async function ProductsPage({
 }) {
   const session = await requireAdminOrShop();
   const shopMode = isShopRole(session.user.role.name);
+  const admin = isAdminRole(session.user.role.name);
   const q = searchParams?.q?.trim();
   const status = searchParams?.status === "cancelled" ? "cancelled" : "active";
   const showActive = status === "active";
@@ -146,6 +148,25 @@ export default async function ProductsPage({
           </p>
         </Card>
       </div>
+
+      {admin && (
+        <Card>
+          <h2 className="mb-1 text-sm font-semibold">
+            Import buying &amp; selling prices
+          </h2>
+          <p className="mb-4 text-xs text-muted">
+            Upload the shop price Excel (buy left, sell right). Same tool as{" "}
+            <Link
+              href="/shops/import?type=prices"
+              className="text-secondary underline"
+            >
+              Bulk import → Prices
+            </Link>
+            .
+          </p>
+          <ImportPricesForm />
+        </Card>
+      )}
 
       <ProductsTable items={products} showCost={!shopMode} />
     </div>

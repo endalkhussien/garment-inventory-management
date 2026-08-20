@@ -19,6 +19,11 @@
 # misc
 .DS_Store
 *.pem
+/tmp-imports/
+tmp-cnet-text.txt
+tmp-smoke-out.txt
+tmp-tsc.txt
+scripts/smoke-import-parsers.*
 
 # debug
 npm-debug.log*

@@ -89,8 +89,9 @@ export default async function ImportSalesPage({
         <div>
           <h1 className="page-title">Bulk sales</h1>
           <p className="mt-1 text-sm text-muted">
-            Import multi-line receipts from external POS. Lines sharing the same
-            receipt are saved as one sale.
+            Import the daily CNET Cash Sales Voucher PDF (or CSV). Lines sharing
+            the same receipt are saved as one sale; CNET day reports group into
+            one multi-item sale.
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
