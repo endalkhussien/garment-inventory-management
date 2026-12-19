@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dev-local-db",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "$env:DATABASE_URL='postgresql://postgres@127.0.0.1:55432/garment_dev'; $env:NEXTAUTH_URL='http://localhost:3100'; npx next dev -p 3100"
+      ],
+      "port": 3100
+    }
+  ]
+}
