@@ -5,8 +5,10 @@ import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
 import { recordActionResult } from "@/lib/activity-log";
+import { isAdministrator, isShopScopedRole, ROLES } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/rbac";
+import { findRoleByName } from "@/lib/user-access";
 import {
   createUserSchema,
   emailFromUsername,
@@ -25,34 +27,54 @@ export type ActionResult = {
   id?: string;
 };
 
-function emptyToNull(value?: string | null) {
-  if (!value || value.trim() === "" || value === "__none__") return null;
-  return value;
-}
-
-function revalidateUserPaths(userId?: string, branchId?: string | null) {
+function revalidateUserPaths(userId?: string, branchIds: string[] = []) {
   revalidatePath("/users");
   revalidatePath("/setup/shops");
   revalidatePath("/activity");
   if (userId) revalidatePath(`/users/${userId}`);
-  if (branchId) revalidatePath(`/setup/shops/${branchId}`);
+  for (const id of branchIds) revalidatePath(`/setup/shops/${id}`);
 }
 
 async function countActiveAdmins(excludeUserId?: string) {
   return prisma.user.count({
     where: {
       isActive: true,
-      role: { name: "Admin" },
+      role: { name: { in: [ROLES.ADMIN, "Manager"] } },
       ...(excludeUserId ? { NOT: { id: excludeUserId } } : {}),
     },
   });
 }
 
 async function getUserWithRole(id: string) {
-  return prisma.user.findUnique({
+  const user = await prisma.user.findUnique({
     where: { id },
-    include: { role: true, branch: true },
+    include: { role: true, branchAccess: { select: { branchId: true } } },
   });
+  if (!user) return null;
+  const branchIds = user.branchAccess.map((a) => a.branchId);
+  return { ...user, branchIds, branchId: branchIds[0] ?? null };
+}
+
+/**
+ * Shop roles must have at least one active shop; org-wide roles get none
+ * (they see every shop).
+ */
+async function validateBranchAccess(
+  roleName: string,
+  requested: string[],
+): Promise<{ branchIds: string[]; error?: string }> {
+  if (!isShopScopedRole(roleName)) return { branchIds: [] };
+  const unique = Array.from(new Set(requested));
+  if (unique.length === 0) {
+    return { branchIds: [], error: `${roleName} users must be assigned to at least one shop.` };
+  }
+  const found = await prisma.branch.count({
+    where: { id: { in: unique }, isActive: true },
+  });
+  if (found !== unique.length) {
+    return { branchIds: [], error: "One of the selected shops is not active." };
+  }
+  return { branchIds: unique };
 }
 
 /** Admin role accounts are protected from deletion; last active admin cannot be demoted/disabled. */
@@ -68,8 +90,7 @@ async function protectAdminAccount(
     changeRoleAwayFromAdmin?: boolean;
   },
 ): Promise<string | null> {
-  const isAdminRole = target.role.name === "Admin";
-  if (!isAdminRole) return null;
+  if (!isAdministrator(target.role.name)) return null;
 
   if (ops.delete) {
     return "Admin accounts cannot be deleted. Deactivate other admins carefully, or change password instead.";
@@ -105,16 +126,14 @@ export async function createUser(input: CreateUserInput): Promise<ActionResult> 
     );
   }
 
-  const branchId = emptyToNull(parsed.data.branchId);
-  if (role.name === "Shop" && !branchId) {
+  const access = await validateBranchAccess(role.name, parsed.data.branchIds);
+  if (access.error) {
     return recordActionResult(
-      {
-        success: false,
-        error: "Shop users must be assigned to a shop branch.",
-      },
+      { success: false, error: access.error },
       { action: "CREATE", entityType: "User", title: "Create user" },
     );
   }
+  const branchId = access.branchIds[0] ?? null;
 
   const username = parsed.data.username;
   const email =
@@ -131,11 +150,13 @@ export async function createUser(input: CreateUserInput): Promise<ActionResult> 
         email,
         passwordHash,
         roleId: role.id,
-        branchId: role.name === "Shop" ? branchId : branchId,
         isActive: true,
+        branchAccess: {
+          create: access.branchIds.map((id) => ({ branchId: id })),
+        },
       },
     });
-    revalidateUserPaths(created.id, branchId);
+    revalidateUserPaths(created.id, access.branchIds);
     return recordActionResult(
       { success: true, id: created.id },
       {
@@ -221,13 +242,10 @@ export async function updateUser(
     );
   }
 
-  const branchId = emptyToNull(parsed.data.branchId);
-  if (role.name === "Shop" && !branchId) {
+  const access = await validateBranchAccess(role.name, parsed.data.branchIds);
+  if (access.error) {
     return recordActionResult(
-      {
-        success: false,
-        error: "Shop users must be assigned to a shop branch.",
-      },
+      { success: false, error: access.error },
       {
         action: "UPDATE",
         entityType: "User",
@@ -236,10 +254,11 @@ export async function updateUser(
       },
     );
   }
+  const branchId = access.branchIds[0] ?? null;
 
   const isActive = parsed.data.isActive === "true";
   const changeRoleAwayFromAdmin =
-    existing.role.name === "Admin" && role.name !== "Admin";
+    isAdministrator(existing.role.name) && !isAdministrator(role.name);
   const deactivating = existing.isActive && !isActive;
 
   const guard = await protectAdminAccount(existing, {
@@ -276,12 +295,10 @@ export async function updateUser(
       username: parsed.data.username,
       role: { connect: { id: role.id } },
       isActive,
-      branch:
-        role.name === "Shop" && branchId
-          ? { connect: { id: branchId } }
-          : branchId
-            ? { connect: { id: branchId } }
-            : { disconnect: true },
+      branchAccess: {
+        deleteMany: {},
+        create: access.branchIds.map((bid) => ({ branchId: bid })),
+      },
     };
 
     const newPassword = parsed.data.password?.trim() ?? "";
@@ -290,7 +307,7 @@ export async function updateUser(
     }
 
     await prisma.user.update({ where: { id }, data });
-    revalidateUserPaths(id, branchId ?? existing.branchId);
+    revalidateUserPaths(id, [...access.branchIds, ...existing.branchIds]);
     return recordActionResult(
       { success: true, id },
       {
@@ -378,7 +395,7 @@ export async function setUserActive(
   }
 
   await prisma.user.update({ where: { id }, data: { isActive } });
-  revalidateUserPaths(id, existing.branchId);
+  revalidateUserPaths(id, existing.branchIds);
   return recordActionResult(
     { success: true, id },
     {
@@ -443,7 +460,7 @@ export async function deleteUser(id: string): Promise<ActionResult> {
 
   try {
     await prisma.user.delete({ where: { id } });
-    revalidateUserPaths(undefined, existing.branchId);
+    revalidateUserPaths(undefined, existing.branchIds);
     return recordActionResult(
       { success: true, id },
       {
@@ -472,7 +489,7 @@ export async function deleteUser(id: string): Promise<ActionResult> {
   }
 }
 
-/** Admin creates a Shop login tied to a branch. */
+/** Admin creates a shop-role login (manager, salesperson, stock) for one shop. */
 export async function createShopLogin(
   input: ShopLoginInput,
 ): Promise<ActionResult> {
@@ -495,10 +512,10 @@ export async function createShopLogin(
     );
   }
 
-  const shopRole = await prisma.role.findUnique({ where: { name: "Shop" } });
+  const shopRole = await findRoleByName(prisma, parsed.data.roleName);
   if (!shopRole) {
     return recordActionResult(
-      { success: false, error: "Shop role missing. Run database seed." },
+      { success: false, error: `${parsed.data.roleName} role missing. Run database seed.` },
       { action: "CREATE", entityType: "User", title: "Create shop login" },
     );
   }
@@ -512,11 +529,11 @@ export async function createShopLogin(
         email: emailFromUsername(parsed.data.username),
         passwordHash,
         roleId: shopRole.id,
-        branchId: branch.id,
         isActive: true,
+        branchAccess: { create: { branchId: branch.id } },
       },
     });
-    revalidateUserPaths(created.id, branch.id);
+    revalidateUserPaths(created.id, [branch.id]);
     return recordActionResult(
       { success: true, id: created.id },
       {
@@ -524,7 +541,7 @@ export async function createShopLogin(
         entityType: "User",
         entityId: created.id,
         title: `Shop login · ${parsed.data.username}`,
-        successMessage: `${parsed.data.name} for ${branch.name}`,
+        successMessage: `${parsed.data.name} (${parsed.data.roleName}) for ${branch.name}`,
         href: `/users/${created.id}`,
         branchId: branch.id,
       },
@@ -584,11 +601,11 @@ export async function updateShopLogin(
     );
   }
 
-  if (existing.role.name === "Admin") {
+  if (!isShopScopedRole(existing.role.name)) {
     return recordActionResult(
       {
         success: false,
-        error: "Use Users page to manage Admin accounts (cannot use shop login form).",
+        error: "Use the Users page to manage organisation-wide accounts.",
       },
       {
         action: "UPDATE",
@@ -627,7 +644,7 @@ export async function updateShopLogin(
     }
 
     await prisma.user.update({ where: { id: userId }, data });
-    revalidateUserPaths(userId, existing.branchId);
+    revalidateUserPaths(userId, existing.branchIds);
     return recordActionResult(
       { success: true, id: userId },
       {
@@ -674,7 +691,7 @@ export async function getUserProtection(id: string) {
   await requireAdmin();
   const user = await getUserWithRole(id);
   if (!user) return { isAdmin: false, canDelete: false };
-  const isAdmin = user.role.name === "Admin";
+  const isAdmin = isAdministrator(user.role.name);
   return {
     isAdmin,
     canDelete: !isAdmin,

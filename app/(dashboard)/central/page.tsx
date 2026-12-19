@@ -13,7 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/rbac";
+import { requirePermission } from "@/lib/rbac";
 
 function parseShopIds(raw?: string): string[] {
   if (!raw || raw === "all") return [];
@@ -41,7 +41,7 @@ export default async function CentralInventoryPage({
     category?: string;
   };
 }) {
-  await requireAdmin();
+  await requirePermission("inventory.central");
 
   const allShops = await prisma.branch.findMany({
     where: { isShop: true, isActive: true },

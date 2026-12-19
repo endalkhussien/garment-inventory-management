@@ -237,6 +237,10 @@ export function ImportSalesForm({
         result.totalRevenue != null
           ? ` · ${formatEtb(result.totalRevenue)}`
           : ""
+      }${
+        result.duplicates?.length
+          ? ` · ${result.duplicates.length} receipt(s) already imported, skipped`
+          : ""
       }`,
     );
     router.refresh();

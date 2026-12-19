@@ -10,6 +10,7 @@ import { useState } from "react";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { canAccessPath, isShopScopedRole, normalizeRole } from "@/lib/permissions";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,9 +40,23 @@ export function TopBarClient({
   notificationSlot: ReactNode;
   onOpenMobileNav: () => void;
 }) {
-  const { data: session } = useSession();
+  const { data: session, update } = useSession();
   const user = session?.user;
-  const isShop = user?.role?.name === "Shop";
+  const roleName = user?.role?.name;
+  const isShop = isShopScopedRole(roleName);
+  const shops = user?.branches ?? [];
+  const [switching, setSwitching] = useState(false);
+
+  async function switchShop(branchId: string) {
+    if (!branchId || branchId === user?.branch?.id) return;
+    setSwitching(true);
+    try {
+      await update({ activeBranchId: branchId });
+      router.refresh();
+    } finally {
+      setSwitching(false);
+    }
+  }
   const pathname = usePathname();
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -56,7 +71,15 @@ export function TopBarClient({
     router.push(`/products?q=${encodeURIComponent(q)}`);
   }
 
-  const branchLabel = user?.branch?.name ?? "HQ Warehouse";
+  const branchLabel = user?.branch?.name ?? "No shop assigned";
+  const orgLinks = [
+    { href: "/central", label: "All-shop stock", active: pathname.startsWith("/central") },
+    {
+      href: "/setup/shops",
+      label: "Shops",
+      active: pathname.startsWith("/setup/shops") || pathname.startsWith("/shops/"),
+    },
+  ].filter((link) => canAccessPath(roleName, link.href));
 
   return (
     <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-4 sm:px-6">
@@ -72,33 +95,43 @@ export function TopBarClient({
           <Menu className="h-5 w-5" />
         </Button>
 
-        {/* Context switcher (Stitch HQ / Global) */}
+        {/* Org-wide roles see all shops; shop roles work in one shop at a time. */}
         {!isShop ? (
           <nav className="hidden items-center gap-4 md:flex">
-            <Link
-              href="/central"
-              className={cn(
-                "pb-0.5 text-sm transition-colors",
-                pathname.startsWith("/central") || pathname === "/"
-                  ? "border-b-2 border-primary font-bold text-primary opacity-90"
-                  : "text-muted hover:text-[var(--text-primary)]",
-              )}
-            >
-              HQ Warehouse
-            </Link>
-            <Link
-              href="/setup/shops"
-              className={cn(
-                "pb-0.5 text-sm transition-colors",
-                pathname.startsWith("/setup/shops") ||
-                  pathname.startsWith("/shops/")
-                  ? "border-b-2 border-primary font-bold text-primary opacity-90"
-                  : "text-muted hover:text-[var(--text-primary)]",
-              )}
-            >
-              Global View
-            </Link>
+            {orgLinks.map((link) => (
+              <Link
+                key={link.href}
+                href={link.href}
+                className={cn(
+                  "pb-0.5 text-sm transition-colors",
+                  link.active
+                    ? "border-b-2 border-primary font-bold text-primary opacity-90"
+                    : "text-muted hover:text-[var(--text-primary)]",
+                )}
+              >
+                {link.label}
+              </Link>
+            ))}
           </nav>
+        ) : shops.length > 1 ? (
+          <div className="min-w-0">
+            <label htmlFor="active-shop" className="sr-only">
+              Working in shop
+            </label>
+            <select
+              id="active-shop"
+              value={user?.branch?.id ?? ""}
+              disabled={switching}
+              onChange={(e) => void switchShop(e.target.value)}
+              className="h-9 max-w-[14rem] truncate rounded-lg border border-border bg-[var(--surface-container-low)] px-2 text-sm font-semibold outline-none focus:border-primary"
+            >
+              {shops.map((shop) => (
+                <option key={shop.id} value={shop.id}>
+                  {shop.name}
+                </option>
+              ))}
+            </select>
+          </div>
         ) : (
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold">{branchLabel}</p>
@@ -137,7 +170,9 @@ export function TopBarClient({
                 <p className="text-sm font-medium leading-none">
                   {user?.name ?? "User"}
                 </p>
-                <p className="text-xs text-muted">{user?.role?.name ?? "Role"}</p>
+                <p className="text-xs text-muted">
+                  {normalizeRole(roleName) ?? roleName ?? "Role"}
+                </p>
               </div>
             </Button>
           </DropdownMenuTrigger>

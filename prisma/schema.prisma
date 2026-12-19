@@ -37,7 +37,7 @@ model Branch {
   isWarehouse    Boolean        @default(false)
   isShop         Boolean        @default(true)
   isActive       Boolean        @default(true)
-  users          User[]
+  userAccess     UserBranchAccess[]
   rawMaterials   RawMaterial[]
   capitalAssets  CapitalAsset[]
   employees      Employee[]
@@ -67,8 +67,10 @@ model User {
   passwordHash    String
   roleId          String
   role            Role            @relation(fields: [roleId], references: [id])
-  branchId        String?
-  branch          Branch?         @relation(fields: [branchId], references: [id])
+  /// Shops this user may work in (shop-scoped roles). Org-wide roles see all shops.
+  branchAccess    UserBranchAccess[]
+  /// Staff record linked to this login (sales attribution / payroll).
+  employee        Employee?
   isActive        Boolean         @default(true)
   stockMovements  StockMovement[]
   priceChanges    PriceHistory[]
@@ -88,6 +90,26 @@ model User {
   activityLogs    ActivityLog[]
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
+}
+
+/// Which shops a user may work in. A user has one role and one or more shops.
+model UserBranchAccess {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branchId  String
+  branch    Branch   @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, branchId])
+  @@index([branchId])
+}
+
+/// Sequential document numbers (receipts, orders). Incremented atomically.
+model DocumentCounter {
+  key       String   @id
+  value     Int      @default(0)
+  updatedAt DateTime @updatedAt
 }
 
 model Supplier {
@@ -305,17 +327,30 @@ model BillOfMaterial {
   @@index([rawMaterialId])
 }
 
+enum PriceType {
+  /// HQ standard selling price
+  SELLING
+  /// HQ standard purchase price (ProductVariant.buyingPrice)
+  STANDARD_COST
+}
+
+/// Audit trail of HQ price changes. Rows are never updated or deleted.
 model PriceHistory {
   id          String         @id @default(cuid())
   variantId   String
   variant     ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  priceType   PriceType      @default(SELLING)
   oldPrice    Decimal        @db.Decimal(12, 2)
   newPrice    Decimal        @db.Decimal(12, 2)
+  /// manual | bulk_import | margin_tool | product_create | variant_create
+  source      String?
+  reason      String?
   changedById String?
   changedBy   User?          @relation(fields: [changedById], references: [id])
   createdAt   DateTime       @default(now())
 
   @@index([variantId, createdAt])
+  @@index([priceType, createdAt])
 }
 
 enum ProductionOrderStatus {
@@ -383,6 +418,9 @@ model Employee {
   isActive           Boolean            @default(true)
   branchId           String?
   branch             Branch?            @relation(fields: [branchId], references: [id])
+  /// Optional login for this employee (one login per employee).
+  userId             String?            @unique
+  user               User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
   outputs            ProductionOutput[]
   supervisedOrders   ProductionOrder[]  @relation("OrderSupervisor")
   payrollLines       PayrollLine[]
@@ -514,6 +552,7 @@ enum FinishedGoodsMovementType {
   TRANSFER_OUT
   ORDER_FULFILL
   ADJUSTMENT
+  PRODUCTION_OUTPUT
 }
 
 /// Finished-goods stock ledger per shop (sales, restocks, transfers).
@@ -611,6 +650,8 @@ model Sale {
   subtotal        Decimal       @db.Decimal(12, 2)
   total           Decimal       @db.Decimal(12, 2)
   isReturn        Boolean       @default(false)
+  /// Receipt number from an external POS import (dedupe key per shop).
+  externalRef     String?
   returnReason    String?
   originalSaleId  String?
   originalSale    Sale?         @relation("SaleReturns", fields: [originalSaleId], references: [id])
@@ -621,7 +662,9 @@ model Sale {
   payments        Payment[]
   createdAt       DateTime      @default(now())
 
+  @@unique([branchId, externalRef])
   @@index([branchId, createdAt])
+  @@index([originalSaleId])
 }
 
 model SaleItem {

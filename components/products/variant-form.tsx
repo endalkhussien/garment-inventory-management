@@ -113,25 +113,41 @@ export function VariantForm({
             )}
           </div>
         )}
-        <div className="space-y-2">
-          <Label htmlFor="sellingPrice">Sell (ETB)</Label>
-          <Input
-            id="sellingPrice"
-            type="number"
-            step="0.01"
-            min="0"
-            {...register("sellingPrice", { valueAsNumber: true })}
-          />
-          {errors.sellingPrice && (
-            <p className="text-xs text-danger">
-              {errors.sellingPrice.message}
-            </p>
-          )}
-        </div>
+        {shopMode ? (
+          <div className="space-y-2">
+            <Label htmlFor="sellingPriceView">Sell (ETB)</Label>
+            <Input
+              id="sellingPriceView"
+              readOnly
+              disabled
+              value={
+                defaultValues?.sellingPrice
+                  ? String(defaultValues.sellingPrice)
+                  : "Awaiting HQ price"
+              }
+            />
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <Label htmlFor="sellingPrice">Sell (ETB)</Label>
+            <Input
+              id="sellingPrice"
+              type="number"
+              step="0.01"
+              min="0"
+              {...register("sellingPrice", { valueAsNumber: true })}
+            />
+            {errors.sellingPrice && (
+              <p className="text-xs text-danger">
+                {errors.sellingPrice.message}
+              </p>
+            )}
+          </div>
+        )}
       </div>
       {shopMode && (
         <p className="text-xs text-muted">
-          Cost price is managed by admin.
+          Prices are set by HQ and apply to every shop.
         </p>
       )}
       {serverError && <p className="text-sm text-danger">{serverError}</p>}

@@ -1,42 +1,29 @@
-export const ROLE_ADMIN = "Admin";
-export const ROLE_SHOP = "Shop";
+/**
+ * Edge-safe role helpers (used by middleware and client components).
+ * The role/permission model itself lives in `lib/permissions.ts`.
+ */
+import {
+  ROLES,
+  canAccessPath,
+  isAdministrator,
+  isOrgWideRole,
+  isShopScopedRole,
+} from "@/lib/permissions";
 
+export const ROLE_ADMIN = ROLES.ADMIN;
+export const ROLE_SHOP_MANAGER = ROLES.SHOP_MANAGER;
+
+/**
+ * Organisation-wide role (Admin, Accountant): sees data for every shop.
+ * Use for data scoping only — check authority with permissions.
+ */
 export function isAdminRole(roleName?: string | null) {
-  return roleName === ROLE_ADMIN || roleName === "Manager";
+  return isOrgWideRole(roleName);
 }
 
+/** Shop-scoped role (Shop Manager, Salesperson, Stock Manager). */
 export function isShopRole(roleName?: string | null) {
-  return roleName === ROLE_SHOP;
+  return isShopScopedRole(roleName);
 }
 
-/** Paths Shop users may access (prefix match). */
-export function canShopAccessPath(pathname: string) {
-  if (pathname === "/") return true;
-  return (
-    pathname.startsWith("/products") ||
-    pathname.startsWith("/shops/stock") ||
-    pathname.startsWith("/shops/restock") ||
-    pathname.startsWith("/shops/sales") ||
-    pathname.startsWith("/shops/import") ||
-    pathname.startsWith("/shops/staff") ||
-    pathname.startsWith("/sales") ||
-    pathname.startsWith("/activity") ||
-    pathname.startsWith("/account") ||
-    pathname.startsWith("/api/export") ||
-    pathname.startsWith("/api/auth")
-  );
-}
-
-export const shopAllowedPrefixes = [
-  "/",
-  "/products",
-  "/shops/stock",
-  "/shops/restock",
-  "/shops/sales",
-  "/shops/import",
-  "/shops/staff",
-  "/sales",
-  "/activity",
-  "/account",
-  "/api/export",
-];
+export { canAccessPath, isAdministrator };

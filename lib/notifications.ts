@@ -1,8 +1,12 @@
-"use server";
-
 import { revalidatePath } from "next/cache";
 
 import { prisma } from "@/lib/prisma";
+
+/**
+ * Server-side notification helpers. Not server actions: they can only be
+ * called from server code, never directly from the browser.
+ * (Client-callable read/unread actions live in `lib/actions/notifications.ts`.)
+ */
 
 export async function createNotificationForAdmins(input: {
   title: string;
@@ -44,22 +48,6 @@ export async function createNotificationForUser(input: {
       body: input.body,
       href: input.href,
     },
-  });
-  revalidatePath("/");
-}
-
-export async function markNotificationRead(id: string) {
-  await prisma.notification.update({
-    where: { id },
-    data: { isRead: true },
-  });
-  revalidatePath("/");
-}
-
-export async function markAllNotificationsRead(userId: string) {
-  await prisma.notification.updateMany({
-    where: { userId, isRead: false },
-    data: { isRead: true },
   });
   revalidatePath("/");
 }

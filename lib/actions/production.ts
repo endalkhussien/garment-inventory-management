@@ -5,10 +5,12 @@ import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth";
 
 import { authOptions } from "@/lib/auth";
-import { consumeLotsFifo } from "@/lib/actions/lots";
+import { consumeLotsFifo } from "@/lib/material-lots";
 import { createNotificationForAdmins } from "@/lib/notifications";
+import { nextDocumentNumber } from "@/lib/document-numbers";
+import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/rbac";
+import { requireAdmin, authorize } from "@/lib/rbac";
 import {
   adjustRawMaterialBranchStock,
   ensureMaterialBookOnBranch,
@@ -37,44 +39,12 @@ function emptyToNull(value?: string | null) {
 }
 
 async function nextOrderNumber(tx: Prisma.TransactionClient) {
-  const count = await tx.productionOrder.count();
-  return `PO-${String(count + 1).padStart(5, "0")}`;
-}
-
-async function adjustFinishedGoods(
-  tx: Prisma.TransactionClient,
-  variantId: string,
-  branchId: string,
-  delta: number,
-  defaultReorderAt = 5,
-) {
-  const existing = await tx.finishedGoodsStock.findUnique({
-    where: { variantId_branchId: { variantId, branchId } },
-  });
-
-  const next = (existing?.quantity ?? 0) + delta;
-  if (next < 0) {
-    throw new Error("Not enough finished goods stock for this action.");
-  }
-
-  if (existing) {
-    await tx.finishedGoodsStock.update({
-      where: { id: existing.id },
-      data: { quantity: next },
-    });
-  } else {
-    await tx.finishedGoodsStock.create({
-      data: {
-        variantId,
-        branchId,
-        quantity: next,
-        reorderAt: defaultReorderAt,
-      },
-    });
-  }
+  return nextDocumentNumber(tx, "productionOrder");
 }
 
 export async function createEmployee(input: EmployeeInput): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = employeeSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -115,6 +85,8 @@ export async function updateEmployee(
   id: string,
   input: EmployeeInput,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = employeeSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -150,6 +122,8 @@ export async function updateEmployee(
 export async function createProductionOrder(
   input: ProductionOrderInput,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = productionOrderSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -187,6 +161,8 @@ export async function createProductionOrder(
 export async function startProductionOrder(
   orderId: string,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const session = await getServerSession(authOptions);
 
   try {
@@ -307,6 +283,8 @@ export async function startProductionOrder(
 export async function recordOutputEntry(
   input: OutputEntryInput,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = outputEntrySchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -358,6 +336,8 @@ export async function recordOutputEntry(
 }
 
 export async function recordWastage(input: WastageInput): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = wastageSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -429,6 +409,8 @@ export async function recordWastage(input: WastageInput): Promise<ActionResult> 
 export async function completeProductionOrder(
   orderId: string,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   try {
     const settings = await getAppSettings();
     const order = await prisma.$transaction(async (tx) => {
@@ -443,13 +425,17 @@ export async function completeProductionOrder(
         throw new Error("Record some good output before completing.");
       }
 
-      await adjustFinishedGoods(
-        tx,
-        current.variantId,
-        current.warehouseBranchId,
-        current.quantityGood,
-        settings.defaultFinishedGoodsReorderAt,
-      );
+      await adjustFinishedGoodsWithMovement(tx, {
+        variantId: current.variantId,
+        branchId: current.warehouseBranchId,
+        delta: current.quantityGood,
+        type: "PRODUCTION_OUTPUT",
+        note: `Production ${current.orderNumber}`,
+        referenceType: "ProductionOrder",
+        referenceId: current.id,
+        createdById: guard.session.user.id,
+        defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
+      });
 
       return tx.productionOrder.update({
         where: { id: orderId },
@@ -483,6 +469,8 @@ export async function completeProductionOrder(
 export async function cancelProductionOrder(
   orderId: string,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   try {
     await prisma.$transaction(async (tx) => {
       const current = await tx.productionOrder.findUnique({
@@ -521,6 +509,8 @@ export async function cancelProductionOrder(
 }
 
 export async function deactivateEmployee(id: string): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   try {
     await prisma.employee.update({
       where: { id },

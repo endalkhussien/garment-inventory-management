@@ -8,7 +8,7 @@ import { authOptions } from "@/lib/auth";
 import { computeShopCommission } from "@/lib/commission";
 import { toNumber } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/rbac";
+import { authorize } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
 import {
   payrollLineAdjustSchema,
@@ -48,6 +48,8 @@ function prorateBaseSalary(
 export async function createPayrollRun(
   input: PayrollRunInput,
 ): Promise<ActionResult> {
+  const guard = await authorize("payroll.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = payrollRunSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -179,6 +181,8 @@ export async function createPayrollRun(
 export async function updatePayrollLine(
   input: PayrollLineAdjustInput,
 ): Promise<ActionResult> {
+  const guard = await authorize("payroll.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = payrollLineAdjustSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -234,6 +238,8 @@ export async function updatePayrollLine(
 }
 
 export async function markPayrollPaid(id: string): Promise<ActionResult> {
+  const guard = await authorize("payroll.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   try {
     await prisma.payrollRun.update({
       where: { id },
@@ -248,7 +254,8 @@ export async function markPayrollPaid(id: string): Promise<ActionResult> {
 }
 
 export async function deleteDraftPayroll(id: string): Promise<ActionResult> {
-  await requireAdmin();
+  const guard = await authorize("payroll.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   try {
     const run = await prisma.payrollRun.findUnique({ where: { id } });
     if (!run) return { success: false, error: "Payroll run not found." };

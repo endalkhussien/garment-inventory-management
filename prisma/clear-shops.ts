@@ -7,6 +7,8 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 
+import { usersOnlyInBranches } from "../lib/user-access";
+
 const prisma = new PrismaClient();
 
 async function main() {
@@ -77,7 +79,17 @@ async function main() {
     });
 
     await tx.employee.deleteMany({ where: { branchId: { in: shopIds } } });
-    await tx.user.deleteMany({ where: { branchId: { in: shopIds } } });
+    // Logins that only worked in these shops go with them.
+    const shopOnlyUsers = await tx.user.findMany({
+      where: usersOnlyInBranches(shopIds),
+      select: { id: true },
+    });
+    await tx.userBranchAccess.deleteMany({ where: { branchId: { in: shopIds } } });
+    if (shopOnlyUsers.length) {
+      await tx.user.deleteMany({
+        where: { id: { in: shopOnlyUsers.map((u) => u.id) } },
+      });
+    }
     await tx.branch.deleteMany({ where: { id: { in: shopIds } } });
   });
 

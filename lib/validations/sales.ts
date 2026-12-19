@@ -17,7 +17,12 @@ export const saleSchema = z.object({
   branchId: z.string().min(1, "Select shop / branch"),
   variantId: z.string().min(1, "Select a product"),
   quantity: z.number().int().positive(),
-  unitPrice: z.number().min(0),
+  /**
+   * Price the cashier saw. The server always charges the current HQ price;
+   * if this differs (HQ changed it meanwhile) the sale is refused so the
+   * cashier can confirm the new price.
+   */
+  unitPrice: z.number().min(0).optional(),
   paymentMethod: z.enum(PAYMENT_METHODS),
   customerName: z.string().trim().optional().nullable(),
 });

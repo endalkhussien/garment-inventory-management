@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
+import { isShopScopedRole, normalizeRole } from "@/lib/permissions";
 import { requireAdmin } from "@/lib/rbac";
 
 type PageProps = { params: { id: string } };
@@ -22,15 +23,16 @@ export default async function ShopDetailPage({ params }: PageProps) {
   const shop = await prisma.branch.findFirst({
     where: { id: params.id, isShop: true },
     include: {
-      users: {
-        include: { role: true },
-        orderBy: { name: "asc" },
+      userAccess: {
+        include: { user: { include: { role: true } } },
+        orderBy: { user: { name: "asc" } },
       },
       finishedGoods: { select: { quantity: true } },
     },
   });
   if (!shop) notFound();
 
+  const users = shop.userAccess.map((a) => a.user);
   const stockUnits = shop.finishedGoods.reduce((s, g) => s + g.quantity, 0);
 
   const start = new Date();
@@ -46,7 +48,7 @@ export default async function ShopDetailPage({ params }: PageProps) {
   });
 
   const hasData =
-    stockUnits > 0 || shop.users.length > 0 || todaySales._count > 0;
+    stockUnits > 0 || users.length > 0 || todaySales._count > 0;
 
   return (
     <div className="space-y-4">
@@ -83,7 +85,7 @@ export default async function ShopDetailPage({ params }: PageProps) {
         </Card>
         <Card>
           <p className="text-xs text-muted">Staff</p>
-          <p className="text-xl font-semibold">{shop.users.length}</p>
+          <p className="text-xl font-semibold">{users.length}</p>
         </Card>
         <Card>
           <p className="text-xs text-muted">Today&apos;s sales (imported)</p>
@@ -113,26 +115,27 @@ export default async function ShopDetailPage({ params }: PageProps) {
           </Button>
         </div>
 
-        {shop.users.length === 0 ? (
+        {users.length === 0 ? (
           <p className="mb-4 text-sm text-muted">
             No logins for this shop yet. Create one below.
           </p>
         ) : (
           <ul className="mb-6 divide-y divide-border/60 text-sm">
-            {shop.users.map((u) => (
+            {users.map((u) => (
               <li key={u.id} className="space-y-2 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="font-medium">{u.name ?? u.email}</p>
                     <p className="text-xs text-muted">
-                      {u.username ? `@${u.username}` : u.email} · {u.role.name}
+                      {u.username ? `@${u.username}` : u.email} ·{" "}
+                      {normalizeRole(u.role.name) ?? u.role.name}
                     </p>
                   </div>
                   <Badge variant={u.isActive ? "success" : "danger"}>
                     {u.isActive ? "Active" : "Off"}
                   </Badge>
                 </div>
-                {u.role.name !== "Admin" ? (
+                {isShopScopedRole(u.role.name) ? (
                   <EditShopLoginForm
                     user={{
                       id: u.id,

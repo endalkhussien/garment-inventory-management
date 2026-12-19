@@ -25,6 +25,7 @@ export default async function DashboardLayout({
   return (
     <AppShell
       userId={userId}
+      activeShopKey={session?.user?.branch?.id ?? "all"}
       companyName={settings.companyName}
       companyTagline={settings.companyTagline}
       notifications={notifications.map((n) => ({

@@ -19,17 +19,70 @@ import {
   updateUser,
 } from "@/lib/actions/users";
 import {
+  SHOP_ROLE_NAMES,
   createUserSchema,
   shopLoginSchema,
   updateShopLoginSchema,
   updateUserSchema,
+  type CreateUserFormValues,
   type CreateUserInput,
   type ShopLoginInput,
   type UpdateShopLoginInput,
+  type UpdateUserFormValues,
   type UpdateUserInput,
 } from "@/lib/validations/users";
 
 type Option = { id: string; name: string };
+
+const SHOP_ROLES: readonly string[] = SHOP_ROLE_NAMES;
+
+/** Shop checkboxes, shown only for shop-scoped roles. */
+function ShopAccessField({
+  branches,
+  roleName,
+  register,
+  error,
+}: {
+  branches: Option[];
+  roleName: string | undefined;
+  register: ReturnType<typeof useForm<{ branchIds: string[] }>>["register"];
+  error?: string;
+}) {
+  const shopRole = roleName ? SHOP_ROLES.includes(roleName) || roleName === "Shop" : false;
+  if (!shopRole) {
+    return (
+      <div className="space-y-1 md:col-span-2">
+        <Label>Shops</Label>
+        <p className="text-xs text-muted">
+          {roleName ?? "This role"} works across all shops — no shop assignment needed.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1 md:col-span-2">
+      <Label>Shops this user works in</Label>
+      {branches.length === 0 ? (
+        <p className="text-xs text-danger">Create a shop first.</p>
+      ) : (
+        <div className="flex flex-wrap gap-x-4 gap-y-2 rounded-xl border border-border p-3">
+          {branches.map((b) => (
+            <label key={b.id} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                value={b.id}
+                className="h-4 w-4 accent-[var(--primary)]"
+                {...register("branchIds")}
+              />
+              {b.name}
+            </label>
+          ))}
+        </div>
+      )}
+      {error && <p className="text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
 
 export function CreateUserForm({
   roles,
@@ -50,8 +103,9 @@ export function CreateUserForm({
     register,
     handleSubmit,
     reset,
+    watch,
     formState: { errors, isSubmitting },
-  } = useForm<CreateUserInput>({
+  } = useForm<CreateUserFormValues, unknown, CreateUserInput>({
     resolver: zodResolver(createUserSchema),
     defaultValues: {
       name: "",
@@ -59,9 +113,10 @@ export function CreateUserForm({
       email: "",
       password: "",
       roleId: preferredRoleId,
-      branchId: defaultBranchId ?? "__none__",
+      branchIds: defaultBranchId ? [defaultBranchId] : [],
     },
   });
+  const selectedRoleName = roles.find((r) => r.id === watch("roleId"))?.name;
 
   const onSubmit = handleSubmit(async (values) => {
     setError(null);
@@ -130,17 +185,12 @@ export function CreateUserForm({
           ))}
         </Select>
       </div>
-      <div className="space-y-1">
-        <Label>Shop / branch (required for Shop role)</Label>
-        <Select {...register("branchId")}>
-          <option value="__none__">None (Admin / HQ)</option>
-          {branches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </Select>
-      </div>
+      <ShopAccessField
+        branches={branches}
+        roleName={selectedRoleName}
+        register={register as never}
+        error={errors.branchIds?.message}
+      />
       <div className="md:col-span-2 flex items-center gap-3">
         <Button type="submit" disabled={isSubmitting}>
           {isSubmitting ? "Creating..." : "Create user"}
@@ -162,7 +212,7 @@ export function EditUserForm({
     name: string | null;
     username: string | null;
     roleId: string;
-    branchId: string | null;
+    branchIds: string[];
     isActive: boolean;
   };
   roles: Option[];
@@ -176,18 +226,21 @@ export function EditUserForm({
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors, isSubmitting },
-  } = useForm<UpdateUserInput>({
+  } = useForm<UpdateUserFormValues, unknown, UpdateUserInput>({
     resolver: zodResolver(updateUserSchema),
     defaultValues: {
       name: user.name ?? "",
       username: user.username ?? "",
       roleId: user.roleId,
-      branchId: user.branchId ?? "__none__",
+      branchIds: user.branchIds,
       isActive: user.isActive ? "true" : "false",
       password: "",
     },
   });
+
+  const selectedRoleName = roles.find((r) => r.id === watch("roleId"))?.name;
 
   const onSubmit = handleSubmit(async (values) => {
     setError(null);
@@ -239,17 +292,12 @@ export function EditUserForm({
           </p>
         )}
       </div>
-      <div className="space-y-1">
-        <Label>Shop / branch</Label>
-        <Select {...register("branchId")}>
-          <option value="__none__">None (Admin / HQ)</option>
-          {branches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </Select>
-      </div>
+      <ShopAccessField
+        branches={branches}
+        roleName={selectedRoleName}
+        register={register as never}
+        error={errors.branchIds?.message}
+      />
       <div className="space-y-1">
         <Label>Status</Label>
         <Select {...register("isActive")}>
@@ -376,6 +424,7 @@ export function CreateShopLoginForm({
     resolver: zodResolver(shopLoginSchema),
     defaultValues: {
       branchId,
+      roleName: "Shop Manager",
       name: "",
       username: "",
       password: "",
@@ -389,15 +438,25 @@ export function CreateShopLoginForm({
       setError(result.error ?? "Failed");
       return;
     }
-    reset({ branchId, name: "", username: "", password: "" });
+    reset({ branchId, roleName: "Shop Manager", name: "", username: "", password: "" });
     router.refresh();
   });
 
   return (
     <form onSubmit={onSubmit} className="grid gap-3 md:grid-cols-2">
       <p className="md:col-span-2 text-xs text-muted">
-        New login for <strong>{shopName}</strong> (Shop role).
+        New login for <strong>{shopName}</strong>.
       </p>
+      <div className="space-y-1 md:col-span-2">
+        <Label>Role</Label>
+        <Select {...register("roleName")}>
+          {SHOP_ROLE_NAMES.map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </Select>
+      </div>
       <div className="space-y-1">
         <Label>Display name</Label>
         <Input {...register("name")} placeholder="Bole cashier" />

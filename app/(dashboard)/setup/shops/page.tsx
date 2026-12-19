@@ -16,7 +16,7 @@ export default async function ShopsSetupPage() {
     where: { isShop: true },
     orderBy: { name: "asc" },
     include: {
-      _count: { select: { users: true } },
+      _count: { select: { userAccess: true } },
       finishedGoods: { select: { quantity: true } },
     },
   });
@@ -27,7 +27,7 @@ export default async function ShopsSetupPage() {
     code: s.code,
     address: s.address,
     isActive: s.isActive,
-    userCount: s._count.users,
+    userCount: s._count.userAccess,
     stockUnits: s.finishedGoods.reduce((sum, g) => sum + g.quantity, 0),
   }));
 

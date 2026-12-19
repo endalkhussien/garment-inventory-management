@@ -1,13 +1,12 @@
 "use server";
 
+import type { Session } from "next-auth";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
 import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
 import { prisma } from "@/lib/prisma";
-import { isAdminRole, isShopRole } from "@/lib/rbac";
+import { authorize, resolveActingBranch } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
 import {
   importRestockSchema,
@@ -31,27 +30,19 @@ function emptyToNull(value?: string | null) {
 
 async function resolveRestockBranch(
   requestedBranchId: string,
-): Promise<{ branchId: string; error?: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { branchId: "", error: "Not signed in." };
+): Promise<{ branchId: string; session?: Session; error?: string }> {
+  const auth = await authorize("stock.receive");
+  if (!auth.ok) return { branchId: "", error: auth.error };
+  const resolved = resolveActingBranch(auth.session, requestedBranchId);
+  if (resolved.error !== undefined) {
+    return { branchId: "", error: resolved.error };
   }
-
-  const role = session.user.role?.name;
-
-  if (isShopRole(role)) {
-    const shopBranchId = session.user.branch?.id;
-    if (!shopBranchId) {
-      return { branchId: "", error: "Shop user has no branch assigned." };
-    }
-    return { branchId: shopBranchId };
-  }
-
-  if (!isAdminRole(role)) {
-    return { branchId: "", error: "Not allowed." };
-  }
-
-  return { branchId: requestedBranchId };
+  const branch = await prisma.branch.findFirst({
+    where: { id: resolved.branchId, isActive: true },
+    select: { id: true },
+  });
+  if (!branch) return { branchId: "", error: "Shop not found or inactive." };
+  return { branchId: resolved.branchId, session: auth.session };
 }
 
 /** Match product code, variant SKU, or product name (case-insensitive). Prefers SKU so restock templates resolve size/color correctly. */
@@ -96,8 +87,8 @@ export async function restockManually(
     );
   }
 
-  const session = await getServerSession(authOptions);
   const resolved = await resolveRestockBranch(parsed.data.branchId);
+  const session = resolved.session;
   if (resolved.error) {
     return recordActionResult(
       { success: false, error: resolved.error },
@@ -183,8 +174,8 @@ export async function restockImport(
     );
   }
 
-  const session = await getServerSession(authOptions);
   const resolved = await resolveRestockBranch(parsed.data.branchId);
+  const session = resolved.session;
   if (resolved.error) {
     return recordActionResult(
       { success: false, error: resolved.error },

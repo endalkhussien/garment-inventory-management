@@ -14,12 +14,7 @@ import { hrefWithQuery } from "@/components/filters/category-filter-chips";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { prisma } from "@/lib/prisma";
-import {
-  getShopBranchId,
-  isAdminRole,
-  isShopRole,
-  requireSession,
-} from "@/lib/rbac";
+import { getShopBranchId, isShopRole, requirePermission } from "@/lib/rbac";
 
 const PAGE_SIZE = 50;
 
@@ -57,14 +52,9 @@ export default async function ActivityPage({
     page?: string;
   };
 }) {
-  const session = await requireSession();
+  const session = await requirePermission("activity.view");
   const shopOnly = isShopRole(session.user.role.name);
-  const admin = isAdminRole(session.user.role.name);
   const lockedBranchId = getShopBranchId(session);
-
-  if (!shopOnly && !admin) {
-    return <p className="text-sm text-danger">Not allowed.</p>;
-  }
 
   const status =
     searchParams?.status === "SUCCESS" || searchParams?.status === "FAILURE"
@@ -80,10 +70,10 @@ export default async function ActivityPage({
   const page = Math.max(1, Number(searchParams?.page) || 1);
 
   const where = {
-    ...(shopOnly && lockedBranchId
+    ...(shopOnly
       ? {
           OR: [
-            { branchId: lockedBranchId },
+            ...(lockedBranchId ? [{ branchId: lockedBranchId }] : []),
             { userId: session.user.id },
           ],
         }

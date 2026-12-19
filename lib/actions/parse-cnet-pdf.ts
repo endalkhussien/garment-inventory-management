@@ -8,6 +8,10 @@ import {
   cnetReportToImportLines,
   type CnetSalesReport,
 } from "@/lib/parsers/cnet-sales-pdf";
+import { authorize } from "@/lib/rbac";
+
+/** Reject PDFs larger than this (base64 adds ~33%). */
+const MAX_PDF_BASE64_CHARS = 15 * 1024 * 1024;
 
 export type ParseCnetPdfResult =
   | {
@@ -33,9 +37,14 @@ function base64ToUint8Array(base64: string): Uint8Array {
 export async function parseCnetSalesPdf(
   base64Pdf: string,
 ): Promise<ParseCnetPdfResult> {
+  const auth = await authorize("sales.import");
+  if (!auth.ok) return { success: false, error: auth.error };
   try {
     if (!base64Pdf?.trim()) {
       return { success: false, error: "Empty PDF file." };
+    }
+    if (base64Pdf.length > MAX_PDF_BASE64_CHARS) {
+      return { success: false, error: "PDF is too large (max ~10 MB)." };
     }
 
     const data = base64ToUint8Array(base64Pdf);

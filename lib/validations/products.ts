@@ -36,12 +36,18 @@ export const productWithVariantSchema = productSchema.extend({
   openingBranchId: z.string().optional().nullable(),
 });
 
-/** Shop create: sell only (admin sets buy later). */
+/**
+ * Create without pricing authority: HQ sets both prices later, so the
+ * product starts "awaiting HQ price" and cannot be sold until then.
+ */
 export const shopProductWithVariantSchema = productSchema.extend({
   size: optionalAttr,
   color: optionalAttr,
   sku: z.string().trim().optional().nullable(),
-  sellingPrice: nonNegativeNumber,
+  /** Ignored by the server (HQ sets prices). Kept optional for old clients. */
+  sellingPrice: nonNegativeNumber.optional(),
+  /** Branch for opening stock (must be one of the user's shops). */
+  openingBranchId: z.string().optional().nullable(),
   openingQuantity: z.coerce
     .number({ error: "Enter a valid quantity" })
     .int("Must be a whole number")
@@ -57,11 +63,12 @@ export const variantSchema = z.object({
   sellingPrice: nonNegativeNumber,
 });
 
+/** Variant without pricing authority (prices ignored; HQ sets them). */
 export const shopVariantSchema = z.object({
   size: optionalAttr,
   color: optionalAttr,
   sku: z.string().trim().min(1, "SKU is required"),
-  sellingPrice: nonNegativeNumber,
+  sellingPrice: nonNegativeNumber.optional(),
 });
 
 export const bomLineSchema = z.object({
@@ -75,6 +82,7 @@ export const pricingSchema = z
     marginPercent: nonNegativeNumber.optional(),
     sellingPrice: nonNegativeNumber.optional(),
     buyingPrice: nonNegativeNumber.optional(),
+    reason: z.string().trim().max(300).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.mode === "margin" && data.marginPercent === undefined) {

@@ -62,7 +62,7 @@ NEXTAUTH_SECRET=...       # Session/JWT secret
 ```bash
 cp .env.example .env   # fill the three vars
 npm install
-npx prisma db push
+npx prisma migrate deploy
 npm run db:seed
 npm run dev
 ```
@@ -71,11 +71,19 @@ npm run dev
 
 ## 3. Roles and access
 
-| Role | Who | Privilege model |
-|------|-----|-----------------|
-| **Admin** | HQ | Full admin surface |
-| **Manager** | HQ-like | Same as Admin in code (`isAdminRole`) |
-| **Shop** | One branch | Only shop portal paths; data limited to own shop |
+Permissions are defined in `lib/permissions.ts`; pages, middleware and every server action check them.
+
+| Role | Shops | Can |
+|------|-------|-----|
+| **Admin** | All | Everything, including HQ pricing, users and shops |
+| **Accountant** | All | Finance, expenses, payroll, reports, stock and sales views |
+| **Shop Manager** | Assigned | Sales, returns, imports, stock receiving, staff, expenses |
+| **Stock Manager** | Assigned | Receive stock, request stock, view sales |
+| **Salesperson** | Assigned | Sell |
+
+Legacy role names still work: **Manager** = Admin, **Shop** = Shop Manager.
+A shop-role user can be assigned several shops and switches between them in the top bar.
+Shops are peers; a warehouse is an optional location, not required.
 
 ### Auth behavior
 
@@ -106,7 +114,7 @@ npm run dev
 | Email | `admin@example.com` |
 | Password | `admin123` |
 
-Seed creates roles, HQ warehouse, starter `SHOP1`, categories, and **only the Admin user**. Additional shop logins are created when an admin **initiates a shop** with a username/password.
+On an empty database the seed creates the roles, categories, a starter shop `SHOP1` and the first Admin. Re-running it never changes existing users, passwords, shops or settings.
 
 ---
 
@@ -115,8 +123,8 @@ Seed creates roles, HQ warehouse, starter `SHOP1`, categories, and **only the Ad
 ### Organization
 
 - **Branch** — warehouse and/or shop (`isWarehouse`, `isShop`).  
-- **User** — optional `branchId` (required in practice for shop users).  
-- **Role** — Admin / Manager / Shop.  
+- **User** — one role; shop roles get shop access rows (`UserBranchAccess`).  
+- **Role** — Admin / Accountant / Shop Manager / Salesperson / Stock Manager.  
 - **AppSetting** — company name, currency, thresholds, default margins, etc.
 
 ### Catalogue & money on products
@@ -358,8 +366,9 @@ Note: path guards historically focus the **sidebar** on restock/import; orders r
 |--------|---------|
 | `npm run dev` | Local app |
 | `npm run build` | Production build |
-| `npx prisma db push` | Sync schema (dev) |
-| `npm run db:seed` | Seed roles, HQ, admin |
+| `npx prisma migrate deploy` | Apply migrations |
+| `npm run db:seed` | Seed roles and first admin (safe to re-run) |
+| `npm test` | Tests (database tests need a local `TEST_DATABASE_URL`) |
 | `npm run db:clean` | Clean data (see clean script) |
 | `npm run db:clear-shops` | Clear shops (when DB reachable) |
 

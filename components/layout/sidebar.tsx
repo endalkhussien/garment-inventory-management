@@ -16,6 +16,7 @@ import {
   getNavSectionsForRole,
 } from "@/components/layout/nav-config";
 import { Button } from "@/components/ui/button";
+import { canAccessPath } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
 type SidebarProps = {
@@ -38,6 +39,7 @@ export function Sidebar({
   const pathname = usePathname();
   const { data: session } = useSession();
   const sections = getNavSectionsForRole(session?.user?.role?.name);
+  const canAddProduct = canAccessPath(session?.user?.role?.name, ADD_PRODUCT_HREF);
   const mainSections = sections.filter((s) => !s.footer);
   const footerSections = sections.filter((s) => s.footer);
   const showLabels = mobileOpen || !collapsed;
@@ -89,7 +91,7 @@ export function Sidebar({
         </Button>
       </div>
 
-      {showLabels ? (
+      {!canAddProduct ? null : showLabels ? (
         <div className="px-4 pb-4 pt-2">
           <Link
             href={ADD_PRODUCT_HREF}

@@ -24,7 +24,7 @@ cp .env.example .env
 
 ```bash
 npm install
-npx prisma db push
+npx prisma migrate deploy
 npm run db:seed
 ```
 
@@ -44,9 +44,20 @@ Vercel **does not** load your local `.env` file. Production must get vars from t
 2. On your machine (one-time), point `.env` `DATABASE_URL` at Neon, then:
 
 ```bash
-npx prisma db push
+npx prisma migrate deploy
 npm run db:seed
 ```
+
+   **Existing database created with `db push`** (before migrations existed): mark the
+   baseline as already applied once, then deploy the rest:
+
+```bash
+npx prisma migrate resolve --applied 0_init
+npx prisma migrate deploy
+```
+
+   Take a backup (Neon branch) first. Schema changes now go through
+   `npx prisma migrate dev` against a local database, never `db push`.
 
 3. In **Vercel → Project → Settings → Environment Variables** set:
 
@@ -62,9 +73,24 @@ If `DATABASE_URL` on Vercel is still `localhost:5432`, login will always fail wi
 
 ## Seed credentials
 
-- Admin: `admin@example.com` / `admin123`
-- Manager: `manager@example.com` / `admin123`
-- Shop: `shop@example.com` / `admin123`
+On an empty database the seed creates one admin: username `admin`, password
+`admin123` (or the value of `SEED_ADMIN_PASSWORD`). Change it after the first
+login. Re-running the seed never changes existing users or passwords.
+
+Other logins are created from **Users** or a shop's page. Roles:
+
+- **Admin**, **Accountant** — work across all shops
+- **Shop Manager**, **Salesperson**, **Stock Manager** — work only in the shops assigned to them
+
+## Tests
+
+```bash
+npm test
+```
+
+Permission tests always run. Database tests run only when `TEST_DATABASE_URL`
+points at a **local** Postgres (migrations are applied to it first). Any
+non-local host is refused.
 
 ## Project structure
 

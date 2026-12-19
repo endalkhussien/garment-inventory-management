@@ -12,7 +12,8 @@ import { setVariantActive } from "@/lib/actions/products";
 import { formatEtb, toNumber } from "@/lib/format";
 import { marginFromPrice } from "@/lib/pricing";
 import { prisma } from "@/lib/prisma";
-import { isShopRole, requireAdminOrShop } from "@/lib/rbac";
+import { roleHasPermission } from "@/lib/permissions";
+import { requireAdminOrShop } from "@/lib/rbac";
 
 type PageProps = {
   params: { id: string };
@@ -20,7 +21,8 @@ type PageProps = {
 
 export default async function ProductDetailPage({ params }: PageProps) {
   const session = await requireAdminOrShop();
-  const shopMode = isShopRole(session.user.role.name);
+  // Only HQ (pricing.manage) sees costs and edits prices.
+  const shopMode = !roleHasPermission(session.user.role.name, "pricing.manage");
 
   const product = await prisma.product.findUnique({
     where: { id: params.id },

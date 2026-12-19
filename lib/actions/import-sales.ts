@@ -2,13 +2,12 @@
 
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
+import { nextDocumentNumber } from "@/lib/document-numbers";
 import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
 import { prisma } from "@/lib/prisma";
-import { isAdminRole, isShopRole } from "@/lib/rbac";
+import { authorize, resolveActingBranch } from "@/lib/rbac";
 import {
   importSalesSchema,
   type ImportSaleLineInput,
@@ -24,6 +23,8 @@ export type ActionResult = {
   /** Number of product lines imported across all sales. */
   lineCount?: number;
   skipped?: string[];
+  /** External receipts already imported for this shop (not imported again). */
+  duplicates?: string[];
   totalRevenue?: number;
 };
 
@@ -35,22 +36,15 @@ function emptyToNull(value?: string | null) {
 }
 
 async function resolveBranch(requestedBranchId: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { branchId: "", error: "Not signed in.", userId: null as string | null };
+  const auth = await authorize("sales.import");
+  if (!auth.ok) {
+    return { branchId: "", error: auth.error, userId: null as string | null };
   }
-  const role = session.user.role?.name;
-  if (isShopRole(role)) {
-    const shopBranchId = session.user.branch?.id;
-    if (!shopBranchId) {
-      return { branchId: "", error: "Shop user has no branch.", userId: session.user.id };
-    }
-    return { branchId: shopBranchId, userId: session.user.id };
+  const resolved = resolveActingBranch(auth.session, requestedBranchId);
+  if (resolved.error !== undefined) {
+    return { branchId: "", error: resolved.error, userId: auth.session.user.id };
   }
-  if (!isAdminRole(role)) {
-    return { branchId: "", error: "Not allowed.", userId: session.user.id };
-  }
-  return { branchId: requestedBranchId, userId: session.user.id };
+  return { branchId: resolved.branchId, userId: auth.session.user.id };
 }
 
 async function findVariantByCode(code: string) {
@@ -87,20 +81,34 @@ async function findVariantByCode(code: string) {
   return null;
 }
 
+/** True when this shop already has a sale for this external receipt. */
+async function externalReceiptExists(
+  tx: Prisma.TransactionClient,
+  branchId: string,
+  external: string,
+) {
+  const found = await tx.sale.findFirst({
+    where: {
+      branchId,
+      isReturn: false,
+      OR: [
+        { externalRef: external },
+        // Imports made before externalRef existed
+        { receiptNumber: `EXT-${external}` },
+      ],
+    },
+    select: { id: true },
+  });
+  return Boolean(found);
+}
+
 async function nextImportReceipt(
   tx: Prisma.TransactionClient,
+  branchCode: string,
   external?: string | null,
 ) {
-  if (external && external.trim()) {
-    const tagged = `EXT-${external.trim()}`;
-    const exists = await tx.sale.findUnique({
-      where: { receiptNumber: tagged },
-    });
-    if (!exists) return tagged;
-    return `${tagged}-${Date.now().toString(36)}`;
-  }
-  const count = await tx.sale.count();
-  return `IMP-${String(count + 1).padStart(6, "0")}`;
+  if (external) return `EXT-${branchCode}-${external}`;
+  return nextDocumentNumber(tx, "saleImport");
 }
 
 type ResolvedItem = {
@@ -196,9 +204,15 @@ export async function importExternalSales(
   }
 
   const resolved = await resolveBranch(parsed.data.branchId);
-  if (resolved.error) {
+  const branch = resolved.error
+    ? null
+    : await prisma.branch.findFirst({
+        where: { id: resolved.branchId, isActive: true },
+        select: { code: true },
+      });
+  if (resolved.error || !branch) {
     return recordActionResult(
-      { success: false, error: resolved.error },
+      { success: false, error: resolved.error ?? "Shop not found or inactive." },
       {
         action: "IMPORT",
         entityType: "Sale",
@@ -209,6 +223,7 @@ export async function importExternalSales(
   }
 
   const skipped: string[] = [];
+  const duplicates: string[] = [];
   const batchNote = emptyToNull(parsed.data.note);
 
   // Resolve variants outside the txn (reads only)
@@ -240,7 +255,7 @@ export async function importExternalSales(
       lineTotal,
       soldAt,
       paymentMethod: (line.paymentMethod ?? "CASH") as PaymentMethod,
-      externalReceipt: emptyToNull(line.externalReceipt),
+      externalReceipt: emptyToNull(line.externalReceipt?.trim()),
     });
   }
 
@@ -279,14 +294,24 @@ export async function importExternalSales(
       });
 
       for (const group of saleGroups) {
+        if (
+          group.externalReceipt &&
+          (await externalReceiptExists(tx, resolved.branchId, group.externalReceipt))
+        ) {
+          duplicates.push(group.externalReceipt);
+          continue;
+        }
+
         const receiptNumber = await nextImportReceipt(
           tx,
+          branch.code,
           group.externalReceipt,
         );
 
         const sale = await tx.sale.create({
           data: {
             receiptNumber,
+            externalRef: group.externalReceipt,
             branchId: resolved.branchId,
             customerId: walkIn.id,
             subtotal: new Prisma.Decimal(group.subtotal),
@@ -329,7 +354,11 @@ export async function importExternalSales(
       }
 
       if (imported === 0) {
-        throw new Error("Nothing to import.");
+        throw new Error(
+          duplicates.length
+            ? `All ${duplicates.length} receipt(s) in this file were already imported for this shop.`
+            : "Nothing to import.",
+        );
       }
     });
 
@@ -345,6 +374,7 @@ export async function importExternalSales(
         imported,
         lineCount,
         skipped,
+        duplicates,
         totalRevenue,
       },
       {
@@ -355,11 +385,11 @@ export async function importExternalSales(
           skipped.length
             ? ` · skipped ${skipped.length}`
             : ""
-        }`,
+        }${duplicates.length ? ` · ${duplicates.length} already imported` : ""}`,
         branchId: resolved.branchId,
         href: "/shops/sales",
         userId: resolved.userId,
-        metadata: { imported, lineCount, totalRevenue, skipped },
+        metadata: { imported, lineCount, totalRevenue, skipped, duplicates },
       },
     );
   } catch (error) {
@@ -367,10 +397,14 @@ export async function importExternalSales(
       {
         success: false,
         error:
-          error instanceof Error
-            ? error.message
-            : "Import failed. No sales were saved.",
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2002"
+            ? "Some receipts were imported at the same time by someone else. Nothing was saved — try again."
+            : error instanceof Error
+              ? error.message
+              : "Import failed. No sales were saved.",
         skipped,
+        duplicates,
       },
       {
         action: "IMPORT",

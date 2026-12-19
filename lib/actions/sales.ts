@@ -2,14 +2,13 @@
 
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
+import { nextDocumentNumber } from "@/lib/document-numbers";
 import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
 import { createNotificationForAdmins } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/rbac";
+import { authorize, canUseBranch, resolveActingBranch } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
 import {
   returnSchema,
@@ -32,20 +31,24 @@ function emptyToNull(value?: string | null) {
 }
 
 async function nextReceiptNumber(tx: Prisma.TransactionClient) {
-  const count = await tx.sale.count();
-  return `RCP-${String(count + 1).padStart(6, "0")}`;
+  return nextDocumentNumber(tx, "sale");
+}
+
+function formatPrice(value: number) {
+  return value.toLocaleString("en-ET", { minimumFractionDigits: 2 });
 }
 
 export async function transferFinishedGoods(
   input: TransferInput,
 ): Promise<ActionResult> {
-  await requireAdmin();
+  const auth = await authorize("stock.transfer");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   const parsed = transferSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
   }
 
-  const session = await getServerSession(authOptions);
   const data = parsed.data;
   const settings = await getAppSettings();
 
@@ -58,7 +61,7 @@ export async function transferFinishedGoods(
           toBranchId: data.toBranchId,
           quantity: data.quantity,
           note: emptyToNull(data.note),
-          transferredById: session?.user?.id ?? null,
+          transferredById: session.user.id ?? null,
         },
       });
 
@@ -70,7 +73,7 @@ export async function transferFinishedGoods(
         note: emptyToNull(data.note) ?? "Transfer out",
         referenceType: "StockTransfer",
         referenceId: created.id,
-        createdById: session?.user?.id ?? null,
+        createdById: session.user.id ?? null,
         defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
       });
       await adjustFinishedGoodsWithMovement(tx, {
@@ -81,7 +84,7 @@ export async function transferFinishedGoods(
         note: emptyToNull(data.note) ?? "Transfer in",
         referenceType: "StockTransfer",
         referenceId: created.id,
-        createdById: session?.user?.id ?? null,
+        createdById: session.user.id ?? null,
         defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
       });
 
@@ -130,20 +133,58 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
     );
   }
 
-  const session = await getServerSession(authOptions);
+  const auth = await authorize("sales.create");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   const data = { ...parsed.data };
 
-  if (session?.user?.role?.name === "Shop") {
-    if (!session.user.branch?.id) {
-      return recordActionResult(
-        { success: false, error: "Shop user has no branch assigned." },
-        { action: "SALE", entityType: "Sale", title: "Direct sale" },
-      );
-    }
-    data.branchId = session.user.branch.id;
+  const resolved = resolveActingBranch(session, data.branchId);
+  if (resolved.error !== undefined) {
+    return recordActionResult(
+      { success: false, error: resolved.error },
+      { action: "SALE", entityType: "Sale", title: "Direct sale" },
+    );
+  }
+  data.branchId = resolved.branchId;
+
+  // HQ central pricing: the server decides the price, never the browser.
+  const [variant, branch] = await Promise.all([
+    prisma.productVariant.findUnique({
+      where: { id: data.variantId },
+      select: {
+        sellingPrice: true,
+        isActive: true,
+        sku: true,
+        product: { select: { isActive: true, name: true } },
+      },
+    }),
+    prisma.branch.findUnique({
+      where: { id: data.branchId },
+      select: { isActive: true },
+    }),
+  ]);
+  const saleError = !branch?.isActive
+    ? "This shop is not active."
+    : !variant || !variant.isActive || !variant.product.isActive
+      ? "This product is not available for sale."
+      : variant.sellingPrice.lessThanOrEqualTo(0)
+        ? `${variant.product.name} is awaiting an HQ price and cannot be sold yet.`
+        : null;
+  if (saleError || !variant) {
+    return recordActionResult(
+      { success: false, error: saleError ?? "Product not found." },
+      { action: "SALE", entityType: "Sale", title: "Direct sale", branchId: data.branchId },
+    );
+  }
+  const unitPrice = Number(variant.sellingPrice.toString());
+  if (data.unitPrice !== undefined && Math.abs(data.unitPrice - unitPrice) > 0.004) {
+    return {
+      success: false,
+      error: `HQ price for ${variant.sku} is now ETB ${formatPrice(unitPrice)}. Reload the page and confirm the new price.`,
+    };
   }
 
-  const lineTotal = data.quantity * data.unitPrice;
+  const lineTotal = Math.round(data.quantity * unitPrice * 100) / 100;
 
   try {
     const sale = await prisma.$transaction(async (tx) => {
@@ -175,12 +216,12 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
           customerId,
           subtotal: new Prisma.Decimal(lineTotal),
           total: new Prisma.Decimal(lineTotal),
-          soldById: session?.user?.id ?? null,
+          soldById: session.user.id ?? null,
           items: {
             create: {
               variantId: data.variantId,
               quantity: data.quantity,
-              unitPrice: new Prisma.Decimal(data.unitPrice),
+              unitPrice: variant.sellingPrice,
               lineTotal: new Prisma.Decimal(lineTotal),
             },
           },
@@ -201,7 +242,7 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
         note: receiptNumber,
         referenceType: "Sale",
         referenceId: created.id,
-        createdById: session?.user?.id ?? null,
+        createdById: session.user.id ?? null,
       });
 
       return created;
@@ -231,7 +272,7 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
         successMessage: `${data.quantity} unit(s) · ETB ${lineTotal.toLocaleString("en-ET", { minimumFractionDigits: 2 })}`,
         href: `/sales/${sale.id}`,
         branchId: data.branchId,
-        userId: session?.user?.id,
+        userId: session.user.id,
       },
     );
   } catch (error) {
@@ -262,17 +303,27 @@ export async function createReturn(input: ReturnInput): Promise<ActionResult> {
     );
   }
 
-  const session = await getServerSession(authOptions);
+  const auth = await authorize("sales.return");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   const settings = await getAppSettings();
 
   try {
     const result = await prisma.$transaction(async (tx) => {
+      // Lock the original sale so two returns cannot run at the same time.
+      await tx.$queryRaw`SELECT "id" FROM "Sale" WHERE "id" = ${parsed.data.saleId} FOR UPDATE`;
       const original = await tx.sale.findUnique({
         where: { id: parsed.data.saleId },
-        include: { items: true, payments: true },
+        include: { items: true, payments: true, _count: { select: { returns: true } } },
       });
       if (!original || original.isReturn) {
         throw new Error("Original sale not found.");
+      }
+      if (!canUseBranch(session, original.branchId)) {
+        throw new Error("You do not have access to this shop's sales.");
+      }
+      if (original._count.returns > 0) {
+        throw new Error("This sale has already been returned.");
       }
 
       const receiptNumber = await nextReceiptNumber(tx);
@@ -286,7 +337,7 @@ export async function createReturn(input: ReturnInput): Promise<ActionResult> {
           isReturn: true,
           returnReason: parsed.data.reason,
           originalSaleId: original.id,
-          soldById: session?.user?.id ?? null,
+          soldById: session.user.id ?? null,
           items: {
             create: original.items.map((item) => ({
               variantId: item.variantId,
@@ -313,7 +364,7 @@ export async function createReturn(input: ReturnInput): Promise<ActionResult> {
           note: parsed.data.reason,
           referenceType: "Sale",
           referenceId: created.id,
-          createdById: session?.user?.id ?? null,
+          createdById: session.user.id ?? null,
           defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
         });
       }

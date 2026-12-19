@@ -1,34 +1,25 @@
 import { withAuth } from "next-auth/middleware";
 import { NextResponse } from "next/server";
 
-import { canShopAccessPath, isAdminRole, isShopRole } from "@/lib/rbac-shared";
-
-const adminOnlyPrefixes = [
-  "/setup",
-  "/production",
-  "/inventory",
-  "/payroll",
-  "/approvals",
-  "/reports",
-  "/shops/transfers",
-  "/users",
-  "/central",
-  "/shops/finance",
-];
+import { canAccessPath, normalizeRole } from "@/lib/permissions";
 
 export default withAuth(
   function middleware(req) {
     const role = req.nextauth.token?.role?.name as string | undefined;
     const path = req.nextUrl.pathname;
 
-    if (isShopRole(role) && !canShopAccessPath(path)) {
-      return NextResponse.redirect(new URL("/", req.url));
+    if (!normalizeRole(role)) {
+      // Unknown role: never loop back to "/", send to sign-in instead.
+      if (path.startsWith("/api/")) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      return NextResponse.redirect(new URL("/login?error=AccessDenied", req.url));
     }
 
-    if (
-      !isAdminRole(role) &&
-      adminOnlyPrefixes.some((prefix) => path.startsWith(prefix))
-    ) {
+    if (!canAccessPath(role, path)) {
+      if (path.startsWith("/api/")) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
       return NextResponse.redirect(new URL("/", req.url));
     }
 
@@ -44,5 +35,7 @@ export default withAuth(
 );
 
 export const config = {
-  matcher: ["/((?!api/auth|login|_next/static|_next/image|favicon.ico).*)"],
+  matcher: [
+    "/((?!api/auth|api/health|login|_next/static|_next/image|favicon.ico).*)",
+  ],
 };
