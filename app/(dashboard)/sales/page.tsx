@@ -6,14 +6,17 @@ import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
 import {
+  branchScope,
+  canAccessPath,
   getShopBranchId,
   isAdminRole,
   isShopRole,
-  requireSession,
+  requirePermission,
 } from "@/lib/rbac";
 
 export default async function SalesPage() {
-  const session = await requireSession();
+  const session = await requirePermission("sales.view");
+  const scope = branchScope(session);
   const shopOnly = isShopRole(session.user.role.name);
   const lockedBranchId = getShopBranchId(session);
 
@@ -22,18 +25,19 @@ export default async function SalesPage() {
       where: { isActive: true, ...(shopOnly ? { isShop: true } : {}) },
       orderBy: { name: "asc" },
     }),
+    // Only HQ-priced, active products can be sold.
     prisma.productVariant.findMany({
-      where: { isActive: true },
+      where: {
+        isActive: true,
+        sellingPrice: { gt: 0 },
+        product: { isActive: true },
+      },
       include: { product: true },
       orderBy: { sku: "asc" },
     }),
-    prisma.finishedGoodsStock.findMany(
-      shopOnly && lockedBranchId
-        ? { where: { branchId: lockedBranchId } }
-        : undefined,
-    ),
+    prisma.finishedGoodsStock.findMany({ where: scope }),
     prisma.sale.findMany({
-      where: shopOnly && lockedBranchId ? { branchId: lockedBranchId } : undefined,
+      where: scope,
       include: { branch: true, items: true },
       orderBy: { createdAt: "desc" },
       take: 20,
@@ -57,9 +61,7 @@ export default async function SalesPage() {
   const todayTotal = todaySales.reduce((sum, s) => sum + toNumber(s.total), 0);
 
   const shop =
-    branches.find((b) => b.id === lockedBranchId) ??
-    branches.find((b) => b.code === "SHOP1") ??
-    branches[0];
+    branches.find((b) => b.id === lockedBranchId) ?? branches[0];
 
   return (
     <div className="space-y-4">
@@ -73,9 +75,11 @@ export default async function SalesPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button asChild variant="secondary">
-            <Link href="/shops/sales">Bulk sales</Link>
-          </Button>
+          {canAccessPath(session.user.role.name, "/shops/sales") && (
+            <Button asChild variant="secondary">
+              <Link href="/shops/sales">Bulk sales</Link>
+            </Button>
+          )}
           <Button asChild variant="secondary">
             <Link href="/shops/stock">Stock</Link>
           </Button>

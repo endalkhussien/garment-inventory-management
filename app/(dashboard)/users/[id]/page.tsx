@@ -8,6 +8,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { isAdministrator, normalizeRole, ROLES } from "@/lib/permissions";
 import { requireAdmin } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 
@@ -19,7 +20,13 @@ export default async function UserDetailPage({ params }: PageProps) {
   const [user, roles, branches] = await Promise.all([
     prisma.user.findUnique({
       where: { id: params.id },
-      include: { role: true, branch: true },
+      include: {
+        role: true,
+        branchAccess: {
+          include: { branch: { select: { id: true, name: true } } },
+          orderBy: { branch: { name: "asc" } },
+        },
+      },
     }),
     prisma.role.findMany({ orderBy: { name: "asc" } }),
     prisma.branch.findMany({
@@ -30,7 +37,12 @@ export default async function UserDetailPage({ params }: PageProps) {
 
   if (!user) notFound();
 
-  const isAdminAccount = user.role.name === "Admin";
+  const isAdminAccount = isAdministrator(user.role.name);
+  const shops = user.branchAccess.map((a) => a.branch);
+  // Current role names, plus the user's own legacy role so the form keeps it.
+  const roleOptions = roles.filter(
+    (r) => (Object.values(ROLES) as string[]).includes(r.name) || r.id === user.roleId,
+  );
   const canDelete = !isAdminAccount;
 
   return (
@@ -45,21 +57,21 @@ export default async function UserDetailPage({ params }: PageProps) {
               {user.isActive ? "Active" : "Inactive"}
             </Badge>
             <Badge variant={isAdminAccount ? "default" : "secondary"}>
-              {user.role.name}
+              {normalizeRole(user.role.name) ?? user.role.name}
             </Badge>
           </div>
           <p className="mt-1 text-sm text-muted">
             {user.username ? `@${user.username}` : user.email}
-            {user.branch ? ` · ${user.branch.name}` : ""}
+            {shops.length ? ` · ${shops.map((b) => b.name).join(", ")}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="secondary">
             <Link href="/users">All users</Link>
           </Button>
-          {user.branchId && (
+          {shops.length === 1 && (
             <Button asChild variant="secondary">
-              <Link href={`/setup/shops/${user.branchId}`}>Shop page</Link>
+              <Link href={`/setup/shops/${shops[0].id}`}>Shop page</Link>
             </Button>
           )}
         </div>
@@ -91,10 +103,10 @@ export default async function UserDetailPage({ params }: PageProps) {
             name: user.name,
             username: user.username,
             roleId: user.roleId,
-            branchId: user.branchId,
+            branchIds: shops.map((b) => b.id),
             isActive: user.isActive,
           }}
-          roles={roles.map((r) => ({ id: r.id, name: r.name }))}
+          roles={roleOptions.map((r) => ({ id: r.id, name: r.name }))}
           branches={branches.map((b) => ({ id: b.id, name: b.name }))}
           isProtectedAdmin={isAdminAccount}
         />

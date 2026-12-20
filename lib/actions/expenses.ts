@@ -2,12 +2,10 @@
 
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
 import { prisma } from "@/lib/prisma";
-import { isAdminRole, isShopRole } from "@/lib/rbac";
+import { authorize, canUseBranch, resolveActingBranch } from "@/lib/rbac";
 import {
   expenseSchema,
   type ExpenseInput,
@@ -25,30 +23,15 @@ function emptyToNull(value?: string | null) {
 }
 
 async function resolveExpenseBranch(requestedBranchId: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { branchId: "", error: "Not signed in.", userId: null as string | null };
+  const auth = await authorize("expenses.manage");
+  if (!auth.ok) {
+    return { branchId: "", error: auth.error, userId: null as string | null };
   }
-
-  const role = session.user.role?.name;
-
-  if (isShopRole(role)) {
-    const shopBranchId = session.user.branch?.id;
-    if (!shopBranchId) {
-      return {
-        branchId: "",
-        error: "Shop user has no branch assigned.",
-        userId: session.user.id,
-      };
-    }
-    return { branchId: shopBranchId, userId: session.user.id };
+  const resolved = resolveActingBranch(auth.session, requestedBranchId);
+  if (resolved.error !== undefined) {
+    return { branchId: "", error: resolved.error, userId: auth.session.user.id };
   }
-
-  if (!isAdminRole(role)) {
-    return { branchId: "", error: "Not allowed.", userId: session.user.id };
-  }
-
-  return { branchId: requestedBranchId, userId: session.user.id };
+  return { branchId: resolved.branchId, userId: auth.session.user.id };
 }
 
 export async function createExpense(
@@ -104,22 +87,16 @@ export async function createExpense(
 }
 
 export async function deleteExpense(id: string): Promise<ActionResult> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { success: false, error: "Not signed in." };
-  }
+  const auth = await authorize("expenses.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
 
   const expense = await prisma.expense.findUnique({ where: { id } });
   if (!expense) {
     return { success: false, error: "Expense not found." };
   }
 
-  if (isShopRole(session.user.role?.name)) {
-    if (session.user.branch?.id !== expense.branchId) {
-      return { success: false, error: "Not allowed." };
-    }
-  } else if (!isAdminRole(session.user.role?.name)) {
-    return { success: false, error: "Not allowed." };
+  if (!canUseBranch(auth.session, expense.branchId)) {
+    return { success: false, error: "You do not have access to that shop." };
   }
 
   try {

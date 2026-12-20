@@ -1,13 +1,18 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
 import { createNotificationForAdmins, createNotificationForUser } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { getShopBranchId, isAdminRole, isShopRole, requireAdmin } from "@/lib/rbac";
+import { nextDocumentNumber } from "@/lib/document-numbers";
+import {
+  authorize,
+  canUseBranch,
+  getShopBranchId,
+  isShopRole,
+} from "@/lib/rbac";
+import { roleHasPermission } from "@/lib/permissions";
 import { getAppSettings } from "@/lib/settings";
 import {
   createShopStockOrderSchema,
@@ -29,13 +34,12 @@ function emptyToNull(value?: string | null) {
   return value;
 }
 
-async function nextShopOrderNumber() {
-  const count = await prisma.shopStockOrder.count();
-  return `SO-${String(count + 1).padStart(5, "0")}`;
-}
+
 
 /** Live warehouse availability for shop order form. */
 export async function getWarehouseAvailability(warehouseBranchId: string) {
+  const auth = await authorize("orders.request");
+  if (!auth.ok) return [];
   const stocks = await prisma.finishedGoodsStock.findMany({
     where: {
       branchId: warehouseBranchId,
@@ -59,10 +63,9 @@ export async function getWarehouseAvailability(warehouseBranchId: string) {
 export async function createShopStockOrder(
   input: CreateShopStockOrderInput,
 ): Promise<ActionResult> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { success: false, error: "Sign in required." };
-  }
+  const auth = await authorize("orders.request");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
 
   const parsed = createShopStockOrderSchema.safeParse(input);
   if (!parsed.success) {
@@ -138,7 +141,7 @@ export async function createShopStockOrder(
         });
       }
 
-      const orderNumber = await nextShopOrderNumber();
+      const orderNumber = await nextDocumentNumber(tx, "shopOrder");
       return tx.shopStockOrder.create({
         data: {
           orderNumber,
@@ -173,8 +176,9 @@ export async function createShopStockOrder(
 export async function cancelShopStockOrder(
   orderId: string,
 ): Promise<ActionResult> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) return { success: false, error: "Sign in required." };
+  const auth = await authorize("orders.request");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
 
   const order = await prisma.shopStockOrder.findUnique({
     where: { id: orderId },
@@ -184,11 +188,9 @@ export async function cancelShopStockOrder(
     return { success: false, error: "Only pending orders can be cancelled." };
   }
 
-  const shopBranchId = getShopBranchId(session);
   const isOwner =
-    isShopRole(session.user.role.name) &&
-    shopBranchId === order.shopBranchId;
-  if (!isOwner && !isAdminRole(session.user.role.name)) {
+    isShopRole(session.user.role.name) && canUseBranch(session, order.shopBranchId);
+  if (!isOwner && !roleHasPermission(session.user.role.name, "orders.review")) {
     return { success: false, error: "Not allowed." };
   }
 
@@ -209,13 +211,14 @@ export async function cancelShopStockOrder(
 export async function reviewShopStockOrder(
   input: ReviewShopStockOrderInput,
 ): Promise<ActionResult> {
-  await requireAdmin();
+  const auth = await authorize("orders.review");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   const parsed = reviewShopStockOrderSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
   }
 
-  const session = await getServerSession(authOptions);
   const settings = await getAppSettings();
 
   try {
@@ -234,7 +237,7 @@ export async function reviewShopStockOrder(
           where: { id: order.id },
           data: {
             status: "REJECTED",
-            reviewedById: session?.user?.id ?? null,
+            reviewedById: session.user.id ?? null,
             reviewNote: emptyToNull(parsed.data.reviewNote),
             reviewedAt: new Date(),
           },
@@ -258,7 +261,7 @@ export async function reviewShopStockOrder(
           where: { id: order.id },
           data: {
             status: "APPROVED",
-            reviewedById: session?.user?.id ?? null,
+            reviewedById: session.user.id ?? null,
             reviewNote: emptyToNull(parsed.data.reviewNote),
             reviewedAt: new Date(),
           },
@@ -298,7 +301,7 @@ export async function reviewShopStockOrder(
           note: `Fulfill ${fresh.orderNumber}`,
           referenceType: "ShopStockOrder",
           referenceId: fresh.id,
-          createdById: session?.user?.id ?? null,
+          createdById: session.user.id ?? null,
           defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
         });
 
@@ -310,7 +313,7 @@ export async function reviewShopStockOrder(
           note: `Fulfill ${fresh.orderNumber}`,
           referenceType: "ShopStockOrder",
           referenceId: fresh.id,
-          createdById: session?.user?.id ?? null,
+          createdById: session.user.id ?? null,
           defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
         });
 
@@ -321,7 +324,7 @@ export async function reviewShopStockOrder(
             toBranchId: fresh.shopBranchId,
             quantity: qty,
             note: `Fulfill ${fresh.orderNumber}`,
-            transferredById: session?.user?.id ?? null,
+            transferredById: session.user.id ?? null,
           },
         });
       }
@@ -330,7 +333,7 @@ export async function reviewShopStockOrder(
         where: { id: fresh.id },
         data: {
           status: "FULFILLED",
-          reviewedById: session?.user?.id ?? null,
+          reviewedById: session.user.id ?? null,
           reviewNote: emptyToNull(parsed.data.reviewNote),
           reviewedAt: new Date(),
           fulfilledAt: new Date(),
@@ -370,8 +373,9 @@ export async function reviewShopStockOrder(
 export async function updateShopReorderAt(
   input: UpdateShopReorderInput,
 ): Promise<ActionResult> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) return { success: false, error: "Sign in required." };
+  const auth = await authorize("stock.receive");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
 
   const parsed = updateShopReorderSchema.safeParse(input);
   if (!parsed.success) {
@@ -383,13 +387,8 @@ export async function updateShopReorderAt(
   });
   if (!stock) return { success: false, error: "Stock row not found." };
 
-  if (isShopRole(session.user.role.name)) {
-    const shopBranchId = getShopBranchId(session);
-    if (shopBranchId !== stock.branchId) {
-      return { success: false, error: "You can only edit your shop stock." };
-    }
-  } else if (!isAdminRole(session.user.role.name)) {
-    return { success: false, error: "Not allowed." };
+  if (!canUseBranch(session, stock.branchId)) {
+    return { success: false, error: "You can only edit your shop stock." };
   }
 
   await prisma.finishedGoodsStock.update({

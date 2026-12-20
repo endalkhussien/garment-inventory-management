@@ -202,7 +202,7 @@ export function RestockForms({
             <Label>Product</Label>
             <Select {...manualForm.register("variantId")}>
               {variants.length === 0 ? (
-                <option value="">No products registered by HQ yet</option>
+                <option value="">No active products yet</option>
               ) : (
                 variants.map((v) => (
                   <option key={v.id} value={v.id}>

@@ -123,13 +123,11 @@ export function PosSaleForm({
           />
         </div>
         <div className="space-y-2">
-          <Label>Unit price (editable)</Label>
-          <Input
-            type="number"
-            step="0.01"
-            min={0}
-            {...register("unitPrice", { valueAsNumber: true })}
-          />
+          <Label>Unit price (set by HQ)</Label>
+          <input type="hidden" {...register("unitPrice", { valueAsNumber: true })} />
+          <p className="flex h-10 items-center rounded-md border border-border bg-[var(--surface-container-low)] px-3 text-sm font-medium">
+            {formatEtb(unitPrice)}
+          </p>
         </div>
         <div className="space-y-2">
           <Label>Payment</Label>

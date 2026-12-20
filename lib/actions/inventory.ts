@@ -6,7 +6,7 @@ import { getServerSession } from "next-auth";
 
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/rbac";
+import { requireAdmin, authorize } from "@/lib/rbac";
 import {
   adjustRawMaterialBranchStock,
   ensureMaterialBookOnBranch,
@@ -115,7 +115,7 @@ export async function updateRawMaterial(
 
     if (previousCost !== nextCost) {
       const { markVariantsStaleForMaterial } =
-        await import("@/lib/actions/products");
+        await import("@/lib/product-costs");
       await markVariantsStaleForMaterial(id);
     }
   } catch {
@@ -253,6 +253,8 @@ export async function setCapitalAssetActive(
 export async function recordStockMovement(
   input: StockMovementInput,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const parsed = stockMovementSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };

@@ -192,21 +192,30 @@ export function ProductForm(props: ProductFormProps) {
               )}
             </div>
           )}
-          <div className="space-y-2">
-            <Label htmlFor="sellingPrice">Sell (ETB)</Label>
-            <Input
-              id="sellingPrice"
-              type="number"
-              step="0.01"
-              min="0"
-              {...register("sellingPrice", { valueAsNumber: true })}
-            />
-            {errors.sellingPrice && (
-              <p className="text-xs text-danger">
-                {errors.sellingPrice.message}
+          {shopMode ? (
+            <div className="space-y-2">
+              <Label>Sell (ETB)</Label>
+              <p className="rounded-lg border border-dashed border-border px-3 py-2 text-sm text-muted">
+                Set by HQ. The product can be sold once HQ prices it.
               </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <Label htmlFor="sellingPrice">Sell (ETB)</Label>
+              <Input
+                id="sellingPrice"
+                type="number"
+                step="0.01"
+                min="0"
+                {...register("sellingPrice", { valueAsNumber: true })}
+              />
+              {errors.sellingPrice && (
+                <p className="text-xs text-danger">
+                  {errors.sellingPrice.message}
+                </p>
+              )}
+            </div>
+          )}
           <div className="space-y-2">
             <Label htmlFor="openingQuantity">Opening stock qty</Label>
             <Input

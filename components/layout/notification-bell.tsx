@@ -8,7 +8,7 @@ import { useTransition } from "react";
 import {
   markAllNotificationsRead,
   markNotificationRead,
-} from "@/lib/notifications";
+} from "@/lib/actions/notifications";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -59,7 +59,7 @@ export function NotificationBell({
               disabled={pending}
               onClick={() =>
                 startTransition(async () => {
-                  await markAllNotificationsRead(userId);
+                  await markAllNotificationsRead();
                   router.refresh();
                 })
               }

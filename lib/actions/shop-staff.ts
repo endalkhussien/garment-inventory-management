@@ -2,12 +2,10 @@
 
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
 import { prisma } from "@/lib/prisma";
-import { isAdminRole, isShopRole } from "@/lib/rbac";
+import { authorize, resolveActingBranch } from "@/lib/rbac";
 import {
   shopStaffSchema,
   type ShopStaffInput,
@@ -43,26 +41,13 @@ function commissionFields(data: {
 }
 
 async function resolveShopBranch(requestedBranchId?: string | null) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { branchId: "", error: "Not signed in." };
+  const auth = await authorize("staff.manage");
+  if (!auth.ok) return { branchId: "", error: auth.error };
+  const resolved = resolveActingBranch(auth.session, requestedBranchId);
+  if (resolved.error !== undefined) {
+    return { branchId: "", error: resolved.error };
   }
-  const role = session.user.role?.name;
-
-  if (isShopRole(role)) {
-    const id = session.user.branch?.id;
-    if (!id) return { branchId: "", error: "No shop assigned to your account." };
-    return { branchId: id };
-  }
-
-  if (!isAdminRole(role)) {
-    return { branchId: "", error: "Not allowed." };
-  }
-
-  if (!requestedBranchId) {
-    return { branchId: "", error: "Shop is required." };
-  }
-  return { branchId: requestedBranchId };
+  return { branchId: resolved.branchId };
 }
 
 export async function createShopStaff(

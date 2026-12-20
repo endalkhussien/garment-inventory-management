@@ -1,6 +1,24 @@
 import { z } from "zod";
 
+import { ROLES } from "@/lib/permissions";
 import { usernameSchema } from "@/lib/validations/auth";
+
+/** Checkbox groups submit a string for one box, an array for several. */
+export const branchIdsSchema = z.preprocess(
+  (value) =>
+    Array.isArray(value)
+      ? value.filter((v) => typeof v === "string" && v.length > 0)
+      : typeof value === "string" && value.length > 0
+        ? [value]
+        : [],
+  z.array(z.string()),
+);
+
+export const SHOP_ROLE_NAMES = [
+  ROLES.SHOP_MANAGER,
+  ROLES.SALESPERSON,
+  ROLES.STOCK_MANAGER,
+] as const;
 
 /** Shared password rules for create + reset. */
 export const passwordSchema = z
@@ -17,7 +35,8 @@ export const createUserSchema = z.object({
     .optional(),
   password: passwordSchema,
   roleId: z.string().min(1, "Select a role"),
-  branchId: z.string().optional().nullable(),
+  /** Shops the user may work in (shop roles only). */
+  branchIds: branchIdsSchema,
 });
 
 export const updateUserSchema = z
@@ -25,7 +44,7 @@ export const updateUserSchema = z
     name: z.string().trim().min(1, "Name is required"),
     username: usernameSchema,
     roleId: z.string().min(1, "Select a role"),
-    branchId: z.string().optional().nullable(),
+    branchIds: branchIdsSchema,
     isActive: z.enum(["true", "false"]),
     password: z.string().optional().or(z.literal("")),
   })
@@ -44,9 +63,10 @@ export const updateUserSchema = z
     }
   });
 
-/** Create a Shop-role login for a specific shop (admin only). */
+/** Create a login for a specific shop (admin only). */
 export const shopLoginSchema = z.object({
   branchId: z.string().min(1, "Shop is required"),
+  roleName: z.enum(SHOP_ROLE_NAMES),
   name: z.string().trim().min(1, "Display name is required"),
   username: usernameSchema,
   password: passwordSchema,
@@ -76,7 +96,9 @@ export const updateShopLoginSchema = z
   });
 
 export type CreateUserInput = z.infer<typeof createUserSchema>;
+export type CreateUserFormValues = z.input<typeof createUserSchema>;
 export type UpdateUserInput = z.infer<typeof updateUserSchema>;
+export type UpdateUserFormValues = z.input<typeof updateUserSchema>;
 export type UpdateUserPayload = Omit<UpdateUserInput, "isActive"> & {
   isActive: boolean;
 };

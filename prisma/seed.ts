@@ -1,6 +1,10 @@
 /**
- * Minimal bootstrap only — no demo products, materials, or sales.
- * Creates roles, HQ warehouse, admin login, and default settings.
+ * Minimal, re-runnable bootstrap — no demo products, materials, or sales.
+ * Creates roles, default categories and settings, and a first admin login.
+ *
+ * Safe to run against an existing database: it never resets passwords,
+ * reactivates closed shops, or overwrites settings changed in the app.
+ * There is no central warehouse: shops are created from Shop Management.
  */
 import "dotenv/config";
 import { hash } from "bcryptjs";
@@ -31,110 +35,83 @@ async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 5): 
   throw last;
 }
 
+const ROLE_DEFINITIONS = [
+  { name: "Admin", description: "System administrator — full access to every shop" },
+  { name: "Accountant", description: "Finance, expenses, payroll and reports across all shops" },
+  { name: "Shop Manager", description: "Runs assigned shops — sales, stock, staff, expenses" },
+  { name: "Salesperson", description: "Sells in assigned shops" },
+  { name: "Stock Manager", description: "Receives and manages stock in assigned shops" },
+] as const;
+
 async function main() {
   // Wake Neon / confirm connectivity before writes
   await withRetry("seed connect", () => prisma.$queryRaw`SELECT 1`);
 
-  const adminRole = await prisma.role.upsert({
-    where: { name: "Admin" },
-    update: { description: "Central control — products, all shops, stock, sales import, finance" },
-    create: {
-      name: "Admin",
-      description: "Central control — products, all shops, stock, sales import, finance",
-    },
-  });
+  // Older databases used "Shop" for shop logins: rename it in place.
+  const legacyShop = await prisma.role.findUnique({ where: { name: "Shop" } });
+  const shopManager = await prisma.role.findUnique({ where: { name: "Shop Manager" } });
+  if (legacyShop && !shopManager) {
+    await prisma.role.update({
+      where: { id: legacyShop.id },
+      data: { name: "Shop Manager" },
+    });
+  }
 
-  const shopRole = await prisma.role.upsert({
-    where: { name: "Shop" },
-    update: {
-      description:
-        "Shop portal — own stock, restock, import external sales, finance",
-    },
-    create: {
-      name: "Shop",
-      description:
-        "Shop portal — own stock, restock, import external sales, finance",
-    },
-  });
-
-  await prisma.role.upsert({
-    where: { name: "Manager" },
-    update: { description: "Like Admin — central inventory control" },
-    create: {
-      name: "Manager",
-      description: "Like Admin — central inventory control",
-    },
-  });
+  for (const role of ROLE_DEFINITIONS) {
+    await prisma.role.upsert({
+      where: { name: role.name },
+      update: { description: role.description },
+      create: { name: role.name, description: role.description },
+    });
+  }
+  const adminRole = await prisma.role.findUniqueOrThrow({ where: { name: "Admin" } });
 
   // Fixed garment categories
   for (const name of ["Male", "Ladies", "Kids"] as const) {
     await prisma.productCategory.upsert({
       where: { name },
-      update: { isActive: true },
+      update: {},
       create: { name, isActive: true },
     });
   }
-  await prisma.productCategory.updateMany({
-    where: { name: { notIn: ["Male", "Ladies", "Kids"] } },
-    data: { isActive: false },
-  });
 
-  const mainBranch = await prisma.branch.upsert({
-    where: { code: "HQ" },
-    update: {
-      name: "Head Office / Warehouse",
-      isWarehouse: true,
-      isShop: false,
-      isActive: true,
-    },
-    create: {
-      name: "Head Office / Warehouse",
-      code: "HQ",
-      address: "",
-      isWarehouse: true,
-      isShop: false,
-    },
-  });
+  // First shop only on a brand-new database.
+  if ((await prisma.branch.count()) === 0) {
+    await prisma.branch.create({
+      data: {
+        name: "Retail Shop 1",
+        code: "SHOP1",
+        address: "",
+        isWarehouse: false,
+        isShop: true,
+      },
+    });
+  }
 
-  // Starter shop branch (empty stock) so you can attach a Shop user
-  await prisma.branch.upsert({
-    where: { code: "SHOP1" },
-    update: {
-      name: "Retail Shop 1",
-      isWarehouse: false,
-      isShop: true,
-      isActive: true,
-    },
-    create: {
-      name: "Retail Shop 1",
-      code: "SHOP1",
-      address: "",
-      isWarehouse: false,
-      isShop: true,
-    },
-  });
-
-  const passwordHash = await hash("admin123", 12);
-
-  await prisma.user.upsert({
+  // First admin login. An existing account is never modified, so re-running
+  // the seed cannot reset a production password.
+  const existingAdmin = await prisma.user.findUnique({
     where: { email: "admin@example.com" },
-    update: {
-      passwordHash,
-      roleId: adminRole.id,
-      branchId: mainBranch.id,
-      isActive: true,
-      name: "Admin",
-      username: "admin",
-    },
-    create: {
-      email: "admin@example.com",
-      username: "admin",
-      name: "Admin",
-      passwordHash,
-      roleId: adminRole.id,
-      branchId: mainBranch.id,
-    },
   });
+  let createdAdmin = false;
+  if (!existingAdmin) {
+    const activeAdmins = await prisma.user.count({
+      where: { isActive: true, role: { name: { in: ["Admin", "Manager"] } } },
+    });
+    if (activeAdmins === 0) {
+      const password = process.env.SEED_ADMIN_PASSWORD || "admin123";
+      await prisma.user.create({
+        data: {
+          email: "admin@example.com",
+          username: "admin",
+          name: "Admin",
+          passwordHash: await hash(password, 12),
+          roleId: adminRole.id,
+        },
+      });
+      createdAdmin = true;
+    }
+  }
 
   // Backfill usernames for any users still missing one
   const missing = await prisma.user.findMany({ where: { username: null } });
@@ -156,14 +133,9 @@ async function main() {
     });
   }
 
-  void shopRole;
-
   await prisma.appSetting.upsert({
     where: { id: "default" },
-    update: {
-      companyName: "Esset Inventory",
-      companyTagline: "Ethiopia",
-    },
+    update: {},
     create: {
       id: "default",
       companyName: "Esset Inventory",
@@ -179,11 +151,19 @@ async function main() {
     },
   });
 
-  console.log("Minimal seed complete.");
-  console.log("");
-  console.log("Login:  admin / admin123  (or admin@example.com)");
-  console.log("Roles:  Admin / Manager (HQ) · Shop (unique username + password)");
-  console.log("Create shops under Shops → Initiate (with shop login).");
+  console.log("Seed complete.");
+  if (createdAdmin) {
+    console.log("");
+    console.log("Created first admin: admin (admin@example.com).");
+    console.log(
+      process.env.SEED_ADMIN_PASSWORD
+        ? "Password: the value of SEED_ADMIN_PASSWORD."
+        : "Password: admin123 — change it after signing in.",
+    );
+  } else {
+    console.log("Existing admin accounts were left unchanged.");
+  }
+  console.log("Roles: Admin, Accountant (all shops) · Shop Manager, Salesperson, Stock Manager (assigned shops).");
 }
 
 main()

@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
-import { isShopRole, requireAdminOrShop } from "@/lib/rbac";
+import { roleHasPermission } from "@/lib/permissions";
+import { requireAdminOrShop } from "@/lib/rbac";
 
 type PageProps = {
   params: { id: string; variantId: string };
@@ -14,7 +15,8 @@ type PageProps = {
 
 export default async function VariantDetailPage({ params }: PageProps) {
   const session = await requireAdminOrShop();
-  const shopMode = isShopRole(session.user.role.name);
+  // Only HQ (pricing.manage) sees costs and edits prices.
+  const shopMode = !roleHasPermission(session.user.role.name, "pricing.manage");
 
   const variant = await prisma.productVariant.findUnique({
     where: { id: params.variantId },
@@ -91,7 +93,7 @@ export default async function VariantDetailPage({ params }: PageProps) {
             size: variant.size,
             color: variant.color,
             sku: variant.sku,
-            buyingPrice: toNumber(variant.buyingPrice),
+            buyingPrice: shopMode ? 0 : toNumber(variant.buyingPrice),
             sellingPrice: toNumber(variant.sellingPrice),
           }}
         />

@@ -13,7 +13,9 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "db:clean": "tsx prisma/clean.ts",
-    "db:clear-shops": "tsx prisma/clear-shops.ts"
+    "db:clear-shops": "tsx prisma/clear-shops.ts",
+    "test": "vitest run",
+    "db:migrate:deploy": "prisma migrate deploy"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",
@@ -50,6 +52,7 @@
     "prisma": "^6.19.3",
     "tailwindcss": "^3.4.1",
     "tsx": "^4.23.1",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^3.2.7"
   }
 }

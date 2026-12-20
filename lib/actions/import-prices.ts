@@ -2,16 +2,15 @@
 
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
+import { applyVariantPriceChange, recordInitialPrices } from "@/lib/price-changes";
 import {
   categoryNameFromArticleCode,
   displayNameFromCode,
 } from "@/lib/parsers/article-meta";
 import { prisma } from "@/lib/prisma";
-import { isAdminRole, isShopRole } from "@/lib/rbac";
+import { authorize } from "@/lib/rbac";
 import { normalizeVariantAttr } from "@/lib/validations/products";
 import {
   importPricesSchema,
@@ -94,13 +93,14 @@ async function nextProductNo(tx: Prisma.TransactionClient) {
 export async function importProductPrices(
   input: ImportPricesInput,
 ): Promise<ImportPricesResult> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user || !isAdminRole(session.user.role?.name)) {
+  const auth = await authorize("pricing.manage");
+  if (!auth.ok) {
     return recordActionResult(
-      { success: false, error: "Only admin can import prices." },
+      { success: false, error: "Only HQ can change prices." },
       { action: "IMPORT", entityType: "Variant", title: "Price import" },
     );
   }
+  const session = auth.session;
 
   const parsed = importPricesSchema.safeParse(input);
   if (!parsed.success) {
@@ -153,6 +153,13 @@ export async function importProductPrices(
                 isActive: true,
               },
             });
+            await recordInitialPrices(tx, {
+              variantId: createdVariant.id,
+              sellingPrice: sell,
+              buyingPrice: buy,
+              changedById: session.user.id,
+              source: "bulk_import",
+            });
             variants = [createdVariant];
             created += 1;
             updated += 1;
@@ -196,6 +203,15 @@ export async function importProductPrices(
               include: { variants: true },
             });
 
+            for (const v of product.variants) {
+              await recordInitialPrices(tx, {
+                variantId: v.id,
+                sellingPrice: sell,
+                buyingPrice: buy,
+                changedById: session.user.id,
+                source: "bulk_import",
+              });
+            }
             variants = product.variants;
             created += 1;
             updated += product.variants.length;
@@ -203,38 +219,16 @@ export async function importProductPrices(
           }
 
           for (const variant of variants) {
-            const oldSell = Number(variant.sellingPrice.toString());
-            const nextBuy =
-              line.buyingPrice != null
-                ? line.buyingPrice
-                : Number(variant.buyingPrice.toString());
-            const nextSell =
-              line.sellingPrice != null ? line.sellingPrice : oldSell;
-
-            if (line.sellingPrice != null && oldSell !== nextSell) {
-              await tx.priceHistory.create({
-                data: {
-                  variantId: variant.id,
-                  oldPrice: new Prisma.Decimal(oldSell),
-                  newPrice: new Prisma.Decimal(nextSell),
-                  changedById: session.user.id,
-                },
-              });
-            }
-
-            await tx.productVariant.update({
-              where: { id: variant.id },
-              data: {
-                ...(line.buyingPrice != null
-                  ? {
-                      buyingPrice: new Prisma.Decimal(nextBuy),
-                      totalCostCached: new Prisma.Decimal(nextBuy),
-                    }
-                  : {}),
-                ...(line.sellingPrice != null
-                  ? { sellingPrice: new Prisma.Decimal(nextSell) }
-                  : {}),
-              },
+            await applyVariantPriceChange(tx, {
+              variantId: variant.id,
+              sellingPrice: line.sellingPrice ?? null,
+              buyingPrice: line.buyingPrice ?? null,
+              changedById: session.user.id,
+              source: "bulk_import",
+              extraData:
+                line.buyingPrice != null
+                  ? { totalCostCached: new Prisma.Decimal(line.buyingPrice) }
+                  : undefined,
             });
             updated += 1;
           }
@@ -306,20 +300,15 @@ export async function importProductPrices(
 }
 
 /**
- * Quick sell-price change for admin or shop (catalog sell price).
+ * Quick HQ selling-price change. Applies to every shop immediately.
  */
 export async function updateVariantSellPrice(input: {
   variantId: string;
   sellingPrice: number;
 }): Promise<{ success: boolean; error?: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { success: false, error: "Not signed in." };
-  }
-  const role = session.user.role?.name;
-  if (!isAdminRole(role) && !isShopRole(role)) {
-    return { success: false, error: "Not allowed." };
-  }
+  const auth = await authorize("pricing.manage");
+  if (!auth.ok) return { success: false, error: "Only HQ can change prices." };
+  const session = auth.session;
 
   const price = Number(input.sellingPrice);
   if (!Number.isFinite(price) || price < 0) {
@@ -334,20 +323,11 @@ export async function updateVariantSellPrice(input: {
       if (!variant || !variant.isActive) {
         throw new Error("Variant not found.");
       }
-      const oldSell = Number(variant.sellingPrice.toString());
-      if (oldSell !== price) {
-        await tx.priceHistory.create({
-          data: {
-            variantId: variant.id,
-            oldPrice: new Prisma.Decimal(oldSell),
-            newPrice: new Prisma.Decimal(price),
-            changedById: session.user.id,
-          },
-        });
-      }
-      await tx.productVariant.update({
-        where: { id: variant.id },
-        data: { sellingPrice: new Prisma.Decimal(price) },
+      await applyVariantPriceChange(tx, {
+        variantId: variant.id,
+        sellingPrice: price,
+        changedById: session.user.id,
+        source: "manual",
       });
     });
 
@@ -371,10 +351,9 @@ export async function updateVariantBuyPrice(input: {
   variantId: string;
   buyingPrice: number;
 }): Promise<{ success: boolean; error?: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user || !isAdminRole(session.user.role?.name)) {
-    return { success: false, error: "Only admin can edit buy price." };
-  }
+  const auth = await authorize("pricing.manage");
+  if (!auth.ok) return { success: false, error: "Only HQ can change prices." };
+  const session = auth.session;
 
   const price = Number(input.buyingPrice);
   if (!Number.isFinite(price) || price < 0) {
@@ -382,13 +361,15 @@ export async function updateVariantBuyPrice(input: {
   }
 
   try {
-    await prisma.productVariant.update({
-      where: { id: input.variantId },
-      data: {
-        buyingPrice: new Prisma.Decimal(price),
-        totalCostCached: new Prisma.Decimal(price),
-      },
-    });
+    await prisma.$transaction((tx) =>
+      applyVariantPriceChange(tx, {
+        variantId: input.variantId,
+        buyingPrice: price,
+        changedById: session.user.id,
+        source: "manual",
+        extraData: { totalCostCached: new Prisma.Decimal(price) },
+      }),
+    );
     revalidatePath("/products");
     return { success: true };
   } catch (error) {

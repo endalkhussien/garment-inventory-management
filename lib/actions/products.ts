@@ -2,18 +2,16 @@
 
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { recordActionResult } from "@/lib/activity-log";
 import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
-import {
-  calculateCostBreakdown,
-  calculateMaterialCost,
-  sellingPriceFromMargin,
-} from "@/lib/pricing";
+import { createNotificationForAdmins } from "@/lib/notifications";
+import { roleHasPermission } from "@/lib/permissions";
+import { applyVariantPriceChange, recordInitialPrices } from "@/lib/price-changes";
+import { sellingPriceFromMargin } from "@/lib/pricing";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin, requireAdminOrShop, isShopRole } from "@/lib/rbac";
+import { recomputeVariantCosts } from "@/lib/product-costs";
+import { authorize, isAdminRole, resolveActingBranch } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
 import {
   bomLineSchema,
@@ -45,57 +43,18 @@ function emptyToNull(value?: string | null) {
   return value;
 }
 
-async function recomputeVariantCosts(
-  tx: Prisma.TransactionClient,
-  variantId: string,
-) {
-  const variant = await tx.productVariant.findUnique({
-    where: { id: variantId },
-    include: {
-      bomLines: {
-        include: { rawMaterial: true },
-      },
-    },
-  });
-
-  if (!variant) {
-    throw new Error("Variant not found.");
-  }
-
-  const materialCost = calculateMaterialCost(
-    variant.bomLines.map((line) => ({
-      quantityPerUnit: Number(line.quantityPerUnit.toString()),
-      costPerUnit: Number(line.rawMaterial.costPerUnit.toString()),
-    })),
-  );
-
-  const breakdown = calculateCostBreakdown({
-    materialCost,
-    laborCost: Number(variant.laborCostPerUnit.toString()),
-    overheadPercent: Number(variant.overheadPercent.toString()),
-  });
-
-  await tx.productVariant.update({
-    where: { id: variantId },
-    data: {
-      materialCostCached: new Prisma.Decimal(breakdown.materialCost),
-      totalCostCached: new Prisma.Decimal(breakdown.totalCost),
-      costIsStale: false,
-    },
-  });
-
-  return breakdown;
-}
-
 export async function createProductWithVariant(
   input: ProductWithVariantInput | ShopProductWithVariantInput,
 ): Promise<ActionResult> {
-  const session = await requireAdminOrShop();
-  const shopUser = isShopRole(session.user.role.name);
+  const auth = await authorize("products.create");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
+  // HQ central pricing: only pricing.manage may set prices.
+  const canPrice = roleHasPermission(session.user.role.name, "pricing.manage");
 
-  const parsed = shopUser
-    ? shopProductWithVariantSchema.safeParse(input)
-    : productWithVariantSchema.safeParse(input);
+  const parsed = canPrice
+    ? productWithVariantSchema.safeParse(input)
+    : shopProductWithVariantSchema.safeParse(input);
   if (!parsed.success) {
     return recordActionResult(
       { success: false, error: parsed.error.issues[0]?.message },
@@ -118,15 +77,15 @@ export async function createProductWithVariant(
       ? code
       : `${code}-${size}-${color}`.replace(/\s+/g, "-").toUpperCase());
 
-  // Shops never set cost — admin fills buying price later.
-  const buyingPrice = shopUser
-    ? 0
-    : Number(
+  // Without pricing authority both prices start at 0 ("awaiting HQ price").
+  const buyingPrice = canPrice
+    ? Number(
         "buyingPrice" in data && data.buyingPrice != null
           ? data.buyingPrice
           : 0,
-      );
-  const sellingPrice = Number(data.sellingPrice);
+      )
+    : 0;
+  const sellingPrice = canPrice ? Number(data.sellingPrice ?? 0) : 0;
   const openingQuantity =
     "openingQuantity" in data && data.openingQuantity != null
       ? Math.floor(Number(data.openingQuantity))
@@ -134,40 +93,29 @@ export async function createProductWithVariant(
 
   let openingBranchId: string | null = null;
   if (openingQuantity > 0) {
-    if (shopUser) {
-      openingBranchId = session.user.branch?.id ?? null;
-      if (!openingBranchId) {
-        return recordActionResult(
-          {
-            success: false,
-            error: "Shop user has no branch for opening stock.",
-          },
-          {
-            action: "CREATE",
-            entityType: "Product",
-            title: "Create product",
-          },
-        );
-      }
-    } else {
-      // Admin schema includes openingBranchId; shop parse path never reaches here.
-      const adminData = data as ProductWithVariantInput;
-      const requested = emptyToNull(adminData.openingBranchId);
-      if (!requested) {
-        return recordActionResult(
-          {
-            success: false,
-            error: "Select a shop for opening stock quantity.",
-          },
-          {
-            action: "CREATE",
-            entityType: "Product",
-            title: "Create product",
-          },
-        );
-      }
-      openingBranchId = requested;
+    if (!roleHasPermission(session.user.role.name, "stock.receive")) {
+      return { success: false, error: "You cannot add opening stock." };
     }
+    const resolved = resolveActingBranch(
+      session,
+      emptyToNull(data.openingBranchId),
+    );
+    if (resolved.error !== undefined) {
+      return recordActionResult(
+        {
+          success: false,
+          error: isAdminRole(session.user.role.name)
+            ? "Select a shop for opening stock quantity."
+            : resolved.error,
+        },
+        {
+          action: "CREATE",
+          entityType: "Product",
+          title: "Create product",
+        },
+      );
+    }
+    openingBranchId = resolved.branchId;
   }
 
   try {
@@ -218,6 +166,15 @@ export async function createProductWithVariant(
       });
 
       const variant = product.variants[0];
+      if (variant) {
+        await recordInitialPrices(tx, {
+          variantId: variant.id,
+          sellingPrice,
+          buyingPrice,
+          changedById: session.user.id,
+          source: "product_create",
+        });
+      }
       if (variant && openingQuantity > 0 && openingBranchId) {
         await adjustFinishedGoodsWithMovement(tx, {
           variantId: variant.id,
@@ -232,6 +189,16 @@ export async function createProductWithVariant(
 
       return product;
     });
+
+    if (!canPrice) {
+      await createNotificationForAdmins({
+        title: "Product awaiting HQ price",
+        body: `${created.name} (${created.code}) was registered by ${
+          session.user.name ?? "a shop"
+        } and cannot be sold until it is priced.`,
+        href: `/products/${created.id}`,
+      });
+    }
 
     revalidatePath("/products");
     revalidatePath("/shops/stock");
@@ -292,7 +259,8 @@ export async function updateProduct(
   id: string,
   input: ProductInput,
 ): Promise<ActionResult> {
-  await requireAdminOrShop();
+  const auth = await authorize("products.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
   const parsed = productSchema.safeParse(input);
   if (!parsed.success) {
     return recordActionResult(
@@ -371,11 +339,13 @@ export async function addProductVariant(
   productId: string,
   input: VariantInput | ShopVariantInput,
 ): Promise<ActionResult> {
-  const session = await requireAdminOrShop();
-  const shopUser = isShopRole(session.user.role.name);
-  const parsed = shopUser
-    ? shopVariantSchema.safeParse(input)
-    : variantSchema.safeParse(input);
+  const auth = await authorize("products.create");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
+  const canPrice = roleHasPermission(session.user.role.name, "pricing.manage");
+  const parsed = canPrice
+    ? variantSchema.safeParse(input)
+    : shopVariantSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
   }
@@ -383,27 +353,38 @@ export async function addProductVariant(
   try {
     const size = normalizeVariantAttr(parsed.data.size);
     const color = normalizeVariantAttr(parsed.data.color);
-    const buyingPriceNum = shopUser
-      ? 0
-      : Number(
+    const buyingPriceNum = canPrice
+      ? Number(
           "buyingPrice" in parsed.data && parsed.data.buyingPrice != null
             ? parsed.data.buyingPrice
             : 0,
-        );
+        )
+      : 0;
+    const sellingPriceNum = canPrice ? Number(parsed.data.sellingPrice ?? 0) : 0;
     const buying = new Prisma.Decimal(buyingPriceNum);
-    const variant = await prisma.productVariant.create({
-      data: {
-        productId,
-        size,
-        color,
-        sku: parsed.data.sku,
-        buyingPrice: buying,
-        totalCostCached: buying,
-        materialCostCached: buying,
-        sellingPrice: new Prisma.Decimal(Number(parsed.data.sellingPrice)),
-        laborCostPerUnit: new Prisma.Decimal(0),
-        overheadPercent: new Prisma.Decimal(0),
-      },
+    const variant = await prisma.$transaction(async (tx) => {
+      const created = await tx.productVariant.create({
+        data: {
+          productId,
+          size,
+          color,
+          sku: parsed.data.sku,
+          buyingPrice: buying,
+          totalCostCached: buying,
+          materialCostCached: buying,
+          sellingPrice: new Prisma.Decimal(sellingPriceNum),
+          laborCostPerUnit: new Prisma.Decimal(0),
+          overheadPercent: new Prisma.Decimal(0),
+        },
+      });
+      await recordInitialPrices(tx, {
+        variantId: created.id,
+        sellingPrice: sellingPriceNum,
+        buyingPrice: buyingPriceNum,
+        changedById: session.user.id,
+        source: "variant_create",
+      });
+      return created;
     });
 
     revalidatePath(`/products/${productId}`);
@@ -427,11 +408,13 @@ export async function updateProductVariant(
   variantId: string,
   input: VariantInput | ShopVariantInput,
 ): Promise<ActionResult> {
-  const session = await requireAdminOrShop();
-  const shopUser = isShopRole(session.user.role.name);
-  const parsed = shopUser
-    ? shopVariantSchema.safeParse(input)
-    : variantSchema.safeParse(input);
+  const auth = await authorize("products.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
+  const canPrice = roleHasPermission(session.user.role.name, "pricing.manage");
+  const parsed = canPrice
+    ? variantSchema.safeParse(input)
+    : shopVariantSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
   }
@@ -443,38 +426,28 @@ export async function updateProductVariant(
       });
       if (!existing) throw new Error("not found");
 
-      const buying = shopUser
-        ? existing.buyingPrice
-        : new Prisma.Decimal(
-            Number(
-              "buyingPrice" in parsed.data && parsed.data.buyingPrice != null
-                ? parsed.data.buyingPrice
-                : 0,
-            ),
-          );
-
       const updated = await tx.productVariant.update({
         where: { id: variantId },
         data: {
           size: normalizeVariantAttr(parsed.data.size),
           color: normalizeVariantAttr(parsed.data.color),
           sku: parsed.data.sku,
-          buyingPrice: buying,
-          sellingPrice: new Prisma.Decimal(Number(parsed.data.sellingPrice)),
-          ...(!shopUser
-            ? {
-                totalCostCached: buying,
-                materialCostCached: buying,
-              }
-            : {}),
         },
       });
 
-      if (
-        !shopUser &&
-        (await tx.billOfMaterial.count({ where: { variantId } })) > 0
-      ) {
-        await recomputeVariantCosts(tx, variantId);
+      if (canPrice && "buyingPrice" in parsed.data) {
+        const buying = new Prisma.Decimal(Number(parsed.data.buyingPrice ?? 0));
+        await applyVariantPriceChange(tx, {
+          variantId,
+          sellingPrice: Number(parsed.data.sellingPrice ?? 0),
+          buyingPrice: buying,
+          changedById: session.user.id,
+          source: "manual",
+          extraData: { totalCostCached: buying, materialCostCached: buying },
+        });
+        if ((await tx.billOfMaterial.count({ where: { variantId } })) > 0) {
+          await recomputeVariantCosts(tx, variantId);
+        }
       }
       return updated;
     });
@@ -503,6 +476,8 @@ export async function upsertBomLine(
   variantId: string,
   input: BomLineInput,
 ): Promise<ActionResult> {
+  const auth = await authorize("factory.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
   const parsed = bomLineSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
@@ -556,6 +531,8 @@ export async function removeBomLine(
   variantId: string,
   bomLineId: string,
 ): Promise<ActionResult> {
+  const auth = await authorize("factory.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
   try {
     const variant = await prisma.$transaction(async (tx) => {
       const existing = await tx.productVariant.findUnique({
@@ -565,7 +542,7 @@ export async function removeBomLine(
         throw new Error("Variant not found.");
       }
 
-      await tx.billOfMaterial.delete({ where: { id: bomLineId } });
+      await tx.billOfMaterial.delete({ where: { id: bomLineId, variantId } });
       await recomputeVariantCosts(tx, variantId);
       return existing;
     });
@@ -584,6 +561,8 @@ export async function removeBomLine(
 export async function refreshVariantCost(
   variantId: string,
 ): Promise<ActionResult> {
+  const auth = await authorize("pricing.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
   try {
     const variant = await prisma.$transaction(async (tx) => {
       const existing = await tx.productVariant.findUnique({
@@ -612,13 +591,13 @@ export async function updateVariantPricing(
   variantId: string,
   input: PricingInput,
 ): Promise<ActionResult> {
-  await requireAdmin();
+  const auth = await authorize("pricing.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   const parsed = pricingSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false, error: parsed.error.issues[0]?.message };
   }
-
-  const session = await getServerSession(authOptions);
 
   try {
     const result = await prisma.$transaction(async (tx) => {
@@ -630,7 +609,6 @@ export async function updateVariantPricing(
         throw new Error("Variant not found.");
       }
 
-      const oldPrice = Number(variant.sellingPrice.toString());
       const costBase =
         parsed.data.buyingPrice !== undefined
           ? parsed.data.buyingPrice
@@ -643,28 +621,17 @@ export async function updateVariantPricing(
             )
           : parsed.data.sellingPrice ?? 0;
 
-      if (oldPrice !== newPrice) {
-        await tx.priceHistory.create({
-          data: {
-            variantId,
-            oldPrice: new Prisma.Decimal(oldPrice),
-            newPrice: new Prisma.Decimal(newPrice),
-            changedById: session?.user?.id ?? null,
-          },
-        });
-      }
-
-      await tx.productVariant.update({
-        where: { id: variantId },
-        data: {
-          sellingPrice: new Prisma.Decimal(newPrice),
-          ...(parsed.data.buyingPrice !== undefined
-            ? {
-                buyingPrice: new Prisma.Decimal(parsed.data.buyingPrice),
-                totalCostCached: new Prisma.Decimal(parsed.data.buyingPrice),
-              }
-            : {}),
-        },
+      await applyVariantPriceChange(tx, {
+        variantId,
+        sellingPrice: newPrice,
+        buyingPrice: parsed.data.buyingPrice ?? null,
+        changedById: session.user.id,
+        source: parsed.data.mode === "margin" ? "margin_tool" : "manual",
+        reason: parsed.data.reason ?? null,
+        extraData:
+          parsed.data.buyingPrice !== undefined
+            ? { totalCostCached: new Prisma.Decimal(parsed.data.buyingPrice) }
+            : undefined,
       });
 
       return variant;
@@ -686,30 +653,12 @@ export async function updateVariantPricing(
   }
 }
 
-export async function markVariantsStaleForMaterial(
-  rawMaterialId: string,
-): Promise<void> {
-  const lines = await prisma.billOfMaterial.findMany({
-    where: { rawMaterialId },
-    select: { variantId: true },
-  });
-
-  const variantIds = Array.from(new Set(lines.map((line) => line.variantId)));
-  if (variantIds.length === 0) return;
-
-  await prisma.productVariant.updateMany({
-    where: { id: { in: variantIds } },
-    data: { costIsStale: true },
-  });
-
-  revalidatePath("/products");
-}
-
 export async function setProductActive(
   id: string,
   isActive: boolean,
 ): Promise<ActionResult> {
-  await requireAdminOrShop();
+  const auth = await authorize("products.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
   try {
     const product = await prisma.product.findUnique({
       where: { id },
@@ -770,7 +719,8 @@ export async function setProductActive(
  * Otherwise refuse — use cancel (deactivate) instead.
  */
 export async function deleteProduct(id: string): Promise<ActionResult> {
-  await requireAdminOrShop();
+  const auth = await authorize("products.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
 
   const product = await prisma.product.findUnique({
     where: { id },
@@ -886,7 +836,8 @@ export async function setVariantActive(
   id: string,
   isActive: boolean,
 ): Promise<ActionResult> {
-  await requireAdminOrShop();
+  const auth = await authorize("products.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
   try {
     const variant = await prisma.productVariant.update({
       where: { id },

@@ -1,11 +1,14 @@
 import { ProductForm } from "@/components/products/product-form";
 import { Card } from "@/components/ui/card";
+import { roleHasPermission } from "@/lib/permissions";
 import { getShopBranchId, isShopRole, requireAdminOrShop } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 
 export default async function NewProductPage() {
   const session = await requireAdminOrShop();
-  const shopMode = isShopRole(session.user.role.name);
+  // Without pricing.manage the product is created unpriced, awaiting HQ.
+  const shopMode = !roleHasPermission(session.user.role.name, "pricing.manage");
+  const shopScoped = isShopRole(session.user.role.name);
   const lockedBranchId = getShopBranchId(session);
 
   const [categories, branches] = await Promise.all([
@@ -17,7 +20,7 @@ export default async function NewProductPage() {
       orderBy: { name: "asc" },
       select: { id: true, name: true },
     }),
-    shopMode
+    shopScoped
       ? Promise.resolve(
           lockedBranchId
             ? await prisma.branch.findMany({

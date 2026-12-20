@@ -5,7 +5,9 @@ import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
 import { prisma } from "@/lib/prisma";
+import { ROLES } from "@/lib/permissions";
 import { requireAdmin } from "@/lib/rbac";
+import { findRoleByName, usersOnlyInBranches } from "@/lib/user-access";
 import { emailFromUsername } from "@/lib/validations/users";
 import { usernameSchema } from "@/lib/validations/auth";
 import {
@@ -65,9 +67,9 @@ export async function initiateShop(
       });
 
       if (data.createLogin) {
-        const shopRole = await tx.role.findUnique({ where: { name: "Shop" } });
+        const shopRole = await findRoleByName(tx, ROLES.SHOP_MANAGER);
         if (!shopRole) {
-          throw new Error("Shop role missing. Run seed first.");
+          throw new Error("Shop Manager role missing. Run seed first.");
         }
         const username = usernameSchema.parse(data.username);
         await tx.user.create({
@@ -77,8 +79,8 @@ export async function initiateShop(
             email: emailFromUsername(username),
             passwordHash: await hash(data.password!, 12),
             roleId: shopRole.id,
-            branchId: created.id,
             isActive: true,
+            branchAccess: { create: { branchId: created.id } },
           },
         });
       }
@@ -187,7 +189,6 @@ export async function deleteShop(id: string): Promise<ActionResult> {
       _count: {
         select: {
           sales: true,
-          users: true,
           transfersFrom: true,
           transfersTo: true,
           shopOrdersAsShop: true,
@@ -229,8 +230,9 @@ export async function deleteShop(id: string): Promise<ActionResult> {
   // History? Close (deactivate) — never wipe sales/stock.
   if (hasHistory) {
     await prisma.$transaction(async (tx) => {
+      // Logins that only work in this shop are closed with it.
       await tx.user.updateMany({
-        where: { branchId: id },
+        where: usersOnlyInBranches([id]),
         data: { isActive: false },
       });
       await tx.branch.update({
@@ -245,9 +247,10 @@ export async function deleteShop(id: string): Promise<ActionResult> {
   try {
     await prisma.$transaction(async (tx) => {
       await tx.user.updateMany({
-        where: { branchId: id },
-        data: { branchId: null, isActive: false },
+        where: usersOnlyInBranches([id]),
+        data: { isActive: false },
       });
+      await tx.userBranchAccess.deleteMany({ where: { branchId: id } });
       await tx.finishedGoodsStock.deleteMany({ where: { branchId: id } });
       await tx.branch.delete({ where: { id } });
     });
@@ -262,7 +265,7 @@ export async function deleteShop(id: string): Promise<ActionResult> {
 
 /**
  * Wipe every retail shop and related stock/sales/expenses/logins.
- * Keeps HQ, admin, products, and roles.
+ * Keeps non-shop locations, organisation-wide users, products, and roles.
  */
 export async function clearAllShops(): Promise<ActionResult & { count?: number }> {
   await requireAdmin();
@@ -329,7 +332,18 @@ export async function clearAllShops(): Promise<ActionResult & { count?: number }
       });
 
       await tx.employee.deleteMany({ where: { branchId: { in: shopIds } } });
-      await tx.user.deleteMany({ where: { branchId: { in: shopIds } } });
+      const shopOnlyUsers = await tx.user.findMany({
+        where: usersOnlyInBranches(shopIds),
+        select: { id: true },
+      });
+      await tx.userBranchAccess.deleteMany({
+        where: { branchId: { in: shopIds } },
+      });
+      if (shopOnlyUsers.length) {
+        await tx.user.deleteMany({
+          where: { id: { in: shopOnlyUsers.map((u) => u.id) } },
+        });
+      }
       await tx.branch.deleteMany({ where: { id: { in: shopIds } } });
     });
 

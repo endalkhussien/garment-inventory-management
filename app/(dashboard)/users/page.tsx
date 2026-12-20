@@ -7,6 +7,12 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  isAdministrator,
+  isShopScopedRole,
+  normalizeRole,
+  ROLES,
+} from "@/lib/permissions";
 import { requireAdmin } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 
@@ -19,7 +25,13 @@ export default async function UsersPage({
 
   const [users, roles, branches] = await Promise.all([
     prisma.user.findMany({
-      include: { role: true, branch: true },
+      include: {
+        role: true,
+        branchAccess: {
+          include: { branch: { select: { id: true, name: true } } },
+          orderBy: { branch: { name: "asc" } },
+        },
+      },
       orderBy: [{ isActive: "desc" }, { name: "asc" }],
     }),
     prisma.role.findMany({ orderBy: { name: "asc" } }),
@@ -35,10 +47,11 @@ export default async function UsersPage({
       branches.some((b) => b.id === defaultBranchId && b.isShop),
   );
 
-  const shopUsers = users.filter((u) => u.role.name === "Shop");
-  const adminUsers = users.filter((u) => u.role.name === "Admin");
-  const otherUsers = users.filter(
-    (u) => u.role.name !== "Shop" && u.role.name !== "Admin",
+  const shopUsers = users.filter((u) => isShopScopedRole(u.role.name));
+  const adminUsers = users.filter((u) => isAdministrator(u.role.name));
+  // Only offer current role names (legacy "Manager"/"Shop" rows are hidden).
+  const assignableRoles = roles.filter((r) =>
+    (Object.values(ROLES) as string[]).includes(r.name),
   );
 
   return (
@@ -82,10 +95,10 @@ export default async function UsersPage({
       <Card>
         <h2 className="mb-3 text-sm font-semibold">Create user</h2>
         <CreateUserForm
-          roles={roles.map((r) => ({ id: r.id, name: r.name }))}
+          roles={assignableRoles.map((r) => ({ id: r.id, name: r.name }))}
           branches={branches.map((b) => ({ id: b.id, name: b.name }))}
-          defaultBranchId={defaultBranchId}
-          defaultRoleName={preselectShop ? "Shop" : undefined}
+          defaultBranchId={preselectShop ? defaultBranchId : undefined}
+          defaultRoleName={preselectShop ? ROLES.SHOP_MANAGER : undefined}
         />
       </Card>
 
@@ -106,7 +119,7 @@ export default async function UsersPage({
           </thead>
           <tbody>
             {users.map((u) => {
-              const isAdminAccount = u.role.name === "Admin";
+              const isAdminAccount = isAdministrator(u.role.name);
               return (
                 <tr key={u.id} className="border-t border-border/60">
                   <td className="px-3 py-3">
@@ -126,24 +139,31 @@ export default async function UsersPage({
                       variant={
                         isAdminAccount
                           ? "default"
-                          : u.role.name === "Shop"
+                          : isShopScopedRole(u.role.name)
                             ? "secondary"
                             : "default"
                       }
                     >
-                      {u.role.name}
+                      {normalizeRole(u.role.name) ?? u.role.name}
                     </Badge>
                   </td>
                   <td className="px-3 py-3 text-muted">
-                    {u.branch ? (
-                      <Link
-                        href={`/setup/shops/${u.branch.id}`}
-                        className="text-secondary hover:underline"
-                      >
-                        {u.branch.name}
-                      </Link>
+                    {!isShopScopedRole(u.role.name) ? (
+                      "All shops"
+                    ) : u.branchAccess.length ? (
+                      <span className="flex flex-wrap gap-x-2">
+                        {u.branchAccess.map((a) => (
+                          <Link
+                            key={a.branch.id}
+                            href={`/setup/shops/${a.branch.id}`}
+                            className="text-secondary hover:underline"
+                          >
+                            {a.branch.name}
+                          </Link>
+                        ))}
+                      </span>
                     ) : (
-                      "—"
+                      <span className="text-danger">No shop</span>
                     )}
                   </td>
                   <td className="px-3 py-3">
@@ -180,11 +200,6 @@ export default async function UsersPage({
         </table>
       </Card>
 
-      {otherUsers.length > 0 && (
-        <p className="text-xs text-muted">
-          Also includes {otherUsers.length} non-Admin/Shop role user(s).
-        </p>
-      )}
     </div>
   );
 }

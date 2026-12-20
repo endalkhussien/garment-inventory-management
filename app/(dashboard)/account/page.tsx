@@ -4,6 +4,7 @@ import {
 } from "@/components/account/account-forms";
 import { ExportDataCard } from "@/components/setup/export-data-card";
 import { Card } from "@/components/ui/card";
+import { roleHasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { isShopRole, requireSession } from "@/lib/rbac";
 
@@ -11,7 +12,7 @@ export default async function AccountPage() {
   const session = await requireSession();
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
-    include: { role: true, branch: true },
+    include: { role: true },
   });
 
   if (!user) {
@@ -19,6 +20,8 @@ export default async function AccountPage() {
   }
 
   const shopUser = isShopRole(user.role.name);
+  const activeShop = session.user.branch;
+  const canExport = roleHasPermission(user.role.name, "data.export");
 
   return (
     <div className="space-y-4">
@@ -26,8 +29,8 @@ export default async function AccountPage() {
         <h1 className="text-2xl font-semibold">My account</h1>
         <p className="mt-1 text-sm text-muted">
           Change your username or password anytime.{" "}
-          {shopUser && user.branch
-            ? `You are signed in for ${user.branch.name}.`
+          {shopUser && activeShop
+            ? `You are working in ${activeShop.name}.`
             : null}
         </p>
       </div>
@@ -45,11 +48,11 @@ export default async function AccountPage() {
         <ChangePasswordForm />
       </Card>
 
-      {shopUser ? (
+      {shopUser && canExport ? (
         <Card>
           <ExportDataCard
             mode="shop"
-            shopLabel={user.branch?.name ?? undefined}
+            shopLabel={activeShop?.name ?? undefined}
           />
         </Card>
       ) : null}

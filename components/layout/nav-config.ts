@@ -16,7 +16,7 @@ import {
   Warehouse,
 } from "lucide-react";
 
-import { isAdminRole, isShopRole } from "@/lib/rbac-shared";
+import { canAccessPath } from "@/lib/permissions";
 
 export type NavItem = {
   label: string;
@@ -31,13 +31,16 @@ export type NavSection = {
   footer?: boolean;
 };
 
-/** Stitch HQ: main command nav + operations for multi-shop retail. */
-const adminSections: NavSection[] = [
+/**
+ * One menu for every role. Each user sees only the entries their role's
+ * permissions allow (the same rules middleware and server actions enforce).
+ */
+const allSections: NavSection[] = [
   {
     title: "Main",
     items: [
       { label: "Dashboard", href: "/", icon: LayoutDashboard },
-      { label: "Central Inventory", href: "/central", icon: Warehouse },
+      { label: "All-shop stock", href: "/central", icon: Warehouse },
       { label: "Finance", href: "/shops/finance", icon: WalletCards },
       { label: "Products", href: "/products", icon: Shirt },
       { label: "Activity", href: "/activity", icon: Activity },
@@ -61,38 +64,18 @@ const adminSections: NavSection[] = [
     items: [
       { label: "Users", href: "/users", icon: Users },
       { label: "Settings", href: "/setup/settings", icon: Settings },
+      { label: "Account", href: "/account", icon: UserRound },
     ],
-  },
-];
-
-/** Stitch Shop Manager: branch-focused tools. */
-const shopSections: NavSection[] = [
-  {
-    title: "Main",
-    items: [
-      { label: "Dashboard", href: "/", icon: LayoutDashboard },
-      { label: "Products", href: "/products", icon: Shirt },
-      { label: "Stock", href: "/shops/stock", icon: Layers },
-      { label: "Restock", href: "/shops/restock", icon: RefreshCw },
-      { label: "Direct sale", href: "/sales", icon: ShoppingCart },
-      { label: "Bulk sales", href: "/shops/sales", icon: Upload },
-      { label: "Staff", href: "/shops/staff", icon: Users },
-      { label: "Activity", href: "/activity", icon: Activity },
-    ],
-  },
-  {
-    title: "Account",
-    footer: true,
-    items: [{ label: "Account", href: "/account", icon: UserRound }],
   },
 ];
 
 export const ADD_PRODUCT_HREF = "/products/new";
 
 export function getNavSectionsForRole(roleName?: string | null): NavSection[] {
-  if (isShopRole(roleName)) return shopSections;
-  if (isAdminRole(roleName)) return adminSections;
-  return adminSections;
+  return allSections
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => canAccessPath(roleName, item.href)),
+    }))
+    .filter((section) => section.items.length > 0);
 }
-
-export const navSections = adminSections;

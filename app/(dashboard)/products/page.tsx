@@ -7,7 +7,8 @@ import { ProductsTable } from "@/components/products/products-table";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { prisma } from "@/lib/prisma";
-import { isAdminRole, isShopRole, requireAdminOrShop } from "@/lib/rbac";
+import { roleHasPermission } from "@/lib/permissions";
+import { requireAdminOrShop } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 
 export default async function ProductsPage({
@@ -16,8 +17,8 @@ export default async function ProductsPage({
   searchParams?: { category?: string; q?: string; status?: string };
 }) {
   const session = await requireAdminOrShop();
-  const shopMode = isShopRole(session.user.role.name);
-  const admin = isAdminRole(session.user.role.name);
+  const shopMode = !roleHasPermission(session.user.role.name, "pricing.manage");
+  const admin = roleHasPermission(session.user.role.name, "pricing.manage");
   const q = searchParams?.q?.trim();
   const status = searchParams?.status === "cancelled" ? "cancelled" : "active";
   const showActive = status === "active";

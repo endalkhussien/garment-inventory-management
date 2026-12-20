@@ -3,11 +3,11 @@ import Link from "next/link";
 import { CsvDownloadButton } from "@/components/reports/csv-download-button";
 import { Card } from "@/components/ui/card";
 import { formatEtb, formatQuantity, toNumber } from "@/lib/format";
-import { requireAdmin } from "@/lib/rbac";
+import { requirePermission } from "@/lib/rbac";
 import { prisma } from "@/lib/prisma";
 
 export default async function FinishedGoodsValuationPage() {
-  await requireAdmin();
+  await requirePermission("reports.view");
 
   const stocks = await prisma.finishedGoodsStock.findMany({
     include: {

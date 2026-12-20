@@ -20,12 +20,19 @@ type NotificationItem = {
 export function AppShell({
   children,
   userId,
+  activeShopKey = "all",
   notifications,
   companyName = "Esset Inventory",
   companyTagline = "Garment Management",
 }: {
   children: ReactNode;
   userId?: string;
+  /**
+   * Active shop, from the server render. Pages remount when it changes, so
+   * no form keeps the previous shop in its state; coming from the server it
+   * changes together with the refreshed page data.
+   */
+  activeShopKey?: string;
   notifications: NotificationItem[];
   companyName?: string;
   companyTagline?: string;
@@ -76,7 +83,9 @@ export function AppShell({
           }
         />
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
-          <div className="mx-auto w-full max-w-content">{children}</div>
+          <div key={activeShopKey} className="mx-auto w-full max-w-content">
+            {children}
+          </div>
         </main>
       </div>
     </div>

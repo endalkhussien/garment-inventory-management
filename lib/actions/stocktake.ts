@@ -7,7 +7,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { createNotificationForAdmins } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/rbac";
+import { requireAdmin, authorize } from "@/lib/rbac";
 import {
   adjustRawMaterialBranchStock,
   ensureMaterialBookOnBranch,
@@ -204,6 +204,8 @@ export async function submitStocktakeCounts(
 export async function applyStocktakeAdjustments(
   sessionId: string,
 ): Promise<ActionResult> {
+  const guard = await authorize("factory.manage");
+  if (!guard.ok) return { success: false, error: guard.error };
   const auth = await getServerSession(authOptions);
 
   try {

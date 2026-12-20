@@ -1,11 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { getServerSession } from "next-auth";
 
-import { authOptions } from "@/lib/auth";
 import { createNotificationForAdmins, createNotificationForUser } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
+import { authorize } from "@/lib/rbac";
 import { recordStockMovement } from "@/lib/actions/inventory";
 import { updateVariantPricing } from "@/lib/actions/products";
 import { applyStocktakeAdjustments } from "@/lib/actions/stocktake";
@@ -30,6 +29,9 @@ async function getLargeStockOutThreshold() {
 export async function requestOrApplyStockOut(
   input: StockMovementInput,
 ): Promise<ActionResult> {
+  const auth = await authorize("factory.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   if (input.type !== "OUT") {
     return recordStockMovement(input);
   }
@@ -39,7 +41,6 @@ export async function requestOrApplyStockOut(
     return recordStockMovement(input);
   }
 
-  const session = await getServerSession(authOptions);
   const material = await prisma.rawMaterial.findUnique({
     where: { id: input.rawMaterialId },
   });
@@ -50,7 +51,7 @@ export async function requestOrApplyStockOut(
       title: `Large stock-out: ${material?.name ?? "material"}`,
       summary: `${input.quantity} ${material?.unitOfMeasure ?? ""} · ${input.reasonCode}`,
       payload: input,
-      requestedById: session?.user?.id ?? null,
+      requestedById: session.user.id ?? null,
     },
   });
 
@@ -73,6 +74,9 @@ export async function requestPriceOverrideIfNeeded(
   input: PricingInput,
   totalCost: number,
 ): Promise<ActionResult> {
+  const auth = await authorize("pricing.manage");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
   const settings = await getAppSettings();
 
   const proposed =
@@ -87,7 +91,6 @@ export async function requestPriceOverrideIfNeeded(
     return updateVariantPricing(variantId, input);
   }
 
-  const session = await getServerSession(authOptions);
   const variant = await prisma.productVariant.findUnique({
     where: { id: variantId },
     include: { product: true },
@@ -99,7 +102,7 @@ export async function requestPriceOverrideIfNeeded(
       title: `Price below cost: ${variant?.product.name ?? "product"}`,
       summary: `Proposed ETB ${proposed} vs cost ETB ${totalCost}`,
       payload: { variantId, pricing: input },
-      requestedById: session?.user?.id ?? null,
+      requestedById: session.user.id ?? null,
     },
   });
 
@@ -118,7 +121,13 @@ export async function reviewApproval(
   decision: "APPROVED" | "REJECTED",
   reviewNote?: string,
 ): Promise<ActionResult> {
-  const session = await getServerSession(authOptions);
+  const auth = await authorize("approvals.review");
+  if (!auth.ok) return { success: false, error: auth.error };
+  const session = auth.session;
+  if (decision !== "APPROVED" && decision !== "REJECTED") {
+    return { success: false, error: "Invalid decision." };
+  }
+
   const approval = await prisma.approval.findUnique({
     where: { id: approvalId },
   });
@@ -127,11 +136,33 @@ export async function reviewApproval(
     return { success: false, error: "Approval not found or already reviewed." };
   }
 
+  // Claim the approval first so two reviewers cannot both apply it.
+  const claimed = await prisma.approval.updateMany({
+    where: { id: approvalId, status: "PENDING" },
+    data: {
+      status: decision,
+      reviewedById: session.user.id,
+      reviewNote: reviewNote || null,
+      reviewedAt: new Date(),
+    },
+  });
+  if (claimed.count === 0) {
+    return { success: false, error: "Approval was already reviewed." };
+  }
+  const releaseClaim = () =>
+    prisma.approval.update({
+      where: { id: approvalId },
+      data: { status: "PENDING", reviewedById: null, reviewNote: null, reviewedAt: null },
+    });
+
   if (decision === "APPROVED") {
     if (approval.type === "LARGE_STOCK_OUT") {
       const payload = approval.payload as StockMovementInput;
       const result = await recordStockMovement(payload);
-      if (!result.success) return result;
+      if (!result.success) {
+        await releaseClaim();
+        return result;
+      }
     }
     if (approval.type === "PRICE_OVERRIDE") {
       const payload = approval.payload as {
@@ -142,15 +173,22 @@ export async function reviewApproval(
         payload.variantId,
         payload.pricing,
       );
-      if (!result.success) return result;
+      if (!result.success) {
+        await releaseClaim();
+        return result;
+      }
     }
     if (approval.type === "STOCK_ADJUSTMENT") {
       const payload = approval.payload as { sessionId?: string };
       if (!payload.sessionId) {
+        await releaseClaim();
         return { success: false, error: "Invalid stocktake payload." };
       }
       const result = await applyStocktakeAdjustments(payload.sessionId);
-      if (!result.success) return result;
+      if (!result.success) {
+        await releaseClaim();
+        return result;
+      }
     }
   }
 
@@ -166,16 +204,6 @@ export async function reviewApproval(
       });
     }
   }
-
-  await prisma.approval.update({
-    where: { id: approvalId },
-    data: {
-      status: decision,
-      reviewedById: session?.user?.id ?? null,
-      reviewNote: reviewNote || null,
-      reviewedAt: new Date(),
-    },
-  });
 
   if (approval.requestedById) {
     await createNotificationForUser({

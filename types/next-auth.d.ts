@@ -1,5 +1,11 @@
 import type { DefaultSession } from "next-auth";
 
+type SessionBranch = {
+  id: string;
+  name: string;
+  code: string;
+};
+
 declare module "next-auth" {
   interface Session {
     user: {
@@ -9,11 +15,10 @@ declare module "next-auth" {
         id: string;
         name: string;
       };
-      branch: {
-        id: string;
-        name: string;
-        code: string;
-      } | null;
+      /** Shop the user is currently working in (shop-scoped roles). */
+      branch: SessionBranch | null;
+      /** Shops the user may access; empty for org-wide roles (all shops). */
+      branches: SessionBranch[];
     } & DefaultSession["user"];
   }
 
@@ -23,11 +28,8 @@ declare module "next-auth" {
       id: string;
       name: string;
     };
-    branch: {
-      id: string;
-      name: string;
-      code: string;
-    } | null;
+    branch: SessionBranch | null;
+    branches: SessionBranch[];
   }
 }
 
@@ -39,11 +41,8 @@ declare module "next-auth/jwt" {
       id: string;
       name: string;
     };
-    branch: {
-      id: string;
-      name: string;
-      code: string;
-    } | null;
+    branch: SessionBranch | null;
+    branches?: SessionBranch[];
     lastValidated?: number;
     invalid?: boolean;
   }
