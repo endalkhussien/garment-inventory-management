@@ -1,12 +1,16 @@
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
-import { compare } from "bcryptjs";
-
 import { isOrgWideRole } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
-import { loginSchema } from "@/lib/validations/auth";
+import { authenticateCredentials } from "@/lib/login";
+import {
+  clientInfoFrom,
+  isSessionValid,
+  revokeSession,
+  SESSION_IDLE_SEC,
+} from "@/lib/user-sessions";
 
-const sessionMaxAgeSec = 60 * 60 * 12; // 12h
+const sessionMaxAgeSec = SESSION_IDLE_SEC;
 const sessionUpdateAgeSec = 60 * 15; // revalidate every 15m
 
 type SessionBranch = { id: string; name: string; code: string };
@@ -91,36 +95,52 @@ export const authOptions: NextAuthOptions = {
         login: { label: "Username", type: "text" },
         password: { label: "Password", type: "password" },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!process.env.NEXTAUTH_SECRET) {
           console.error("[auth] NEXTAUTH_SECRET is not configured");
           throw new Error("AUTH_MISCONFIGURED");
         }
 
-        const parsed = loginSchema.safeParse(credentials);
-        if (!parsed.success) {
-          return null;
-        }
-
+        let result;
+        let user;
         try {
-          const user = await loadActiveUser({ login: parsed.data.login });
-          if (!user) return null;
-
-          const ok = await compare(parsed.data.password, user.passwordHash);
-          if (!ok) return null;
-
-          return toAuthUser(user);
+          result = await authenticateCredentials(
+            credentials,
+            clientInfoFrom(req?.headers),
+          );
+          if (result.ok) {
+            user = await loadActiveUser({ id: result.userId });
+          }
         } catch (error) {
           console.error("[auth] login failed:", error);
           throw new Error("DATABASE_UNAVAILABLE");
         }
+
+        if (!result.ok) {
+          if (result.error) throw new Error(result.error);
+          return null;
+        }
+        if (!user) return null;
+        return { ...toAuthUser(user), sessionId: result.sessionId };
       },
     }),
   ],
+  events: {
+    async signOut({ token }) {
+      if (token?.sid) {
+        try {
+          await revokeSession(token.sid, "LOGOUT", String(token.id ?? ""));
+        } catch (error) {
+          console.error("[auth] logout revoke failed:", error);
+        }
+      }
+    },
+  },
   callbacks: {
     async jwt({ token, user, trigger, session }) {
       if (user) {
         token.id = user.id;
+        token.sid = user.sessionId;
         token.role = user.role;
         token.branches = user.branches;
         token.branch = user.branch;
@@ -136,7 +156,10 @@ export const authOptions: NextAuthOptions = {
 
       if ((trigger === "update" || stale) && token.id) {
         try {
-          const dbUser = await loadActiveUser({ id: String(token.id) });
+          const sessionOk = token.sid ? await isSessionValid(token.sid) : false;
+          const dbUser = sessionOk
+            ? await loadActiveUser({ id: String(token.id) })
+            : null;
           if (!dbUser) {
             token.invalid = true;
             return token;
@@ -166,7 +189,18 @@ export const authOptions: NextAuthOptions = {
       return token;
     },
     async session({ session, token }) {
-      if (token.invalid || !token.id || !token.role) {
+      // Checked on every server-side session read, so logout, revoke and
+      // deactivation take effect on the next request. Fails closed.
+      let sessionOk = false;
+      if (!token.invalid && token.id && token.role && token.sid) {
+        try {
+          sessionOk = await isSessionValid(token.sid);
+        } catch (error) {
+          console.error("[auth] session check failed:", error);
+        }
+      }
+
+      if (!sessionOk) {
         // Signal unauthenticated session to the client / middleware
         return {
           ...session,
@@ -178,10 +212,12 @@ export const authOptions: NextAuthOptions = {
             branches: [],
             username: null,
           },
+          sessionId: "",
           expires: new Date(0).toISOString(),
         };
       }
 
+      session.sessionId = String(token.sid);
       if (session.user) {
         session.user.id = String(token.id);
         session.user.role = token.role;

@@ -8,6 +8,8 @@ type SessionBranch = {
 
 declare module "next-auth" {
   interface Session {
+    /** UserSession row behind this sign-in ("" when the session has ended). */
+    sessionId: string;
     user: {
       id: string;
       username?: string | null;
@@ -30,6 +32,7 @@ declare module "next-auth" {
     };
     branch: SessionBranch | null;
     branches: SessionBranch[];
+    sessionId?: string;
   }
 }
 
@@ -43,6 +46,8 @@ declare module "next-auth/jwt" {
     };
     branch: SessionBranch | null;
     branches?: SessionBranch[];
+    /** UserSession id. */
+    sid?: string;
     lastValidated?: number;
     invalid?: boolean;
   }

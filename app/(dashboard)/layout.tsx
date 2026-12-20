@@ -1,4 +1,5 @@
 import { getServerSession } from "next-auth";
+import { redirect } from "next/navigation";
 
 import { AppShell } from "@/components/layout/app-shell";
 import { authOptions } from "@/lib/auth";
@@ -12,6 +13,8 @@ export default async function DashboardLayout({
 }>) {
   const session = await getServerSession(authOptions);
   const userId = session?.user?.id;
+  // Signed out, revoked or deactivated since the token was issued.
+  if (!userId) redirect("/login?error=SessionEnded");
   const settings = await getAppSettings();
 
   const notifications = userId

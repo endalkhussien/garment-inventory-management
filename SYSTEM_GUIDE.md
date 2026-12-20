@@ -87,9 +87,13 @@ Shops are peers; a warehouse is an optional location, not required.
 
 ### Auth behavior
 
-- Login with **username or email** + password.  
-- Session is a JWT: user id, role, branch (if shop), periodic revalidation (~15 minutes).  
-- Inactive / missing users are invalidated and must log in again.  
+- Login with **username or email** + password (bcrypt hashes).  
+- Each sign-in creates a `UserSession` row; its id is carried in the JWT. Every server request checks the row, so **logout, revoke, password change and deactivation end the session on the next request**. Sessions end after 12 hours without activity.  
+- Changing your own password signs out your other devices; an admin setting a password or deactivating a user signs them out everywhere (and clears any lockout).  
+- Users see and end their own sessions under **Account → Where you are signed in**.  
+- Every attempt is recorded in `LoginAttempt` (time, IP, browser, result).  
+- **Lockout:** 5 wrong passwords lock the account for 15 minutes. Unknown names lock the same way, so a lock does not reveal whether an account exists.  
+- **Throttling:** 30 failed attempts from one IP address within 15 minutes block that address for the rest of the window. The IP comes from `X-Forwarded-For` (set by Vercel).  
 - Middleware requires a valid token for almost everything except `/login` and auth API.
 
 ### Shop vs Admin (practical)

@@ -72,6 +72,13 @@ model User {
   /// Staff record linked to this login (sales attribution / payroll).
   employee        Employee?
   isActive        Boolean         @default(true)
+  /// Consecutive failed sign-ins since the last success or lockout.
+  failedLoginCount Int            @default(0)
+  /// Sign-in refused until this time after too many failures.
+  lockedUntil     DateTime?
+  lastLoginAt     DateTime?
+  sessions        UserSession[]
+  loginAttempts   LoginAttempt[]
   stockMovements  StockMovement[]
   priceChanges    PriceHistory[]
   productionOrders ProductionOrder[]
@@ -103,6 +110,43 @@ model UserBranchAccess {
 
   @@unique([userId, branchId])
   @@index([branchId])
+}
+
+/// One row per sign-in. The session token carries its id; a revoked or
+/// expired row ends that session on the next request.
+model UserSession {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime  @default(now())
+  lastSeenAt    DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  /// LOGOUT | PASSWORD_CHANGED | PASSWORD_RESET | DEACTIVATED | REVOKED_BY_USER | REVOKED_BY_ADMIN
+  revokedReason String?
+
+  @@index([userId, revokedAt])
+}
+
+/// Every sign-in attempt, successful or not (login history, lockout, throttling).
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  /// Username or email as typed (lower-cased).
+  login     String
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  success   Boolean
+  /// SUCCESS | BAD_PASSWORD | UNKNOWN_USER | INACTIVE | LOCKED | THROTTLED
+  reason    String
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([login, createdAt])
+  @@index([ipAddress, createdAt])
+  @@index([userId, createdAt])
 }
 
 /// Sequential document numbers (receipts, orders). Incremented atomically.
