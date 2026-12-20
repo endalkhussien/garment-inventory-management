@@ -14,7 +14,9 @@ import { KpiCard } from "@/components/dashboard/kpi-card";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
+import { startOfBusinessDay } from "@/lib/business-time";
 import { prisma } from "@/lib/prisma";
+import { addTotals, salesTotals, salesTotalsByBranch } from "@/lib/sales-metrics";
 import {
   getShopBranchId,
   isShopRole,
@@ -61,16 +63,10 @@ async function ShopDashboard({
   const units = stocks.reduce((sum, s) => sum + s.quantity, 0);
   const skus = stocks.length;
 
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const todaySales = await prisma.sale.findMany({
-    where: {
-      branchId,
-      isReturn: false,
-      createdAt: { gte: start },
-    },
+  const today = await salesTotals({
+    branchIds: [branchId],
+    from: startOfBusinessDay(),
   });
-  const revenue = todaySales.reduce((sum, s) => sum + toNumber(s.total), 0);
 
   const recentMoves = await prisma.finishedGoodsMovement.findMany({
     where: { branchId },
@@ -120,8 +116,8 @@ async function ShopDashboard({
         />
         <KpiCard
           label="Today sales"
-          value={formatEtb(revenue)}
-          hint={`${todaySales.length} receipts`}
+          value={formatEtb(today.netSales)}
+          hint={`${today.receipts} receipts${today.returnReceipts ? ` · ${today.returnReceipts} returns` : ""}`}
           icon={TrendingUp}
           accent="green"
         />
@@ -232,11 +228,8 @@ async function CentralDashboard() {
     where: { isWarehouse: true, isActive: true },
   });
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const day30 = new Date();
-  day30.setDate(day30.getDate() - 30);
-  day30.setHours(0, 0, 0, 0);
+  const today = startOfBusinessDay();
+  const day30 = startOfBusinessDay(29);
 
   const shopIds = shops.map((s) => s.id);
   const allBranchIds = [
@@ -244,7 +237,7 @@ async function CentralDashboard() {
     ...warehouses.map((w) => w.id),
   ];
 
-  const [stocks, todaySales, monthSales, productCount, recentSales] =
+  const [stocks, todayByShop, monthByShop, productCount, recentSales] =
     await Promise.all([
       prisma.finishedGoodsStock.findMany({
         where: allBranchIds.length
@@ -252,22 +245,8 @@ async function CentralDashboard() {
           : { branchId: "__none__" },
         include: { branch: true, variant: true },
       }),
-      prisma.sale.findMany({
-        where: {
-          isReturn: false,
-          createdAt: { gte: today },
-          ...(shopIds.length ? { branchId: { in: shopIds } } : {}),
-        },
-        include: { items: { include: { variant: true } } },
-      }),
-      prisma.sale.findMany({
-        where: {
-          isReturn: false,
-          createdAt: { gte: day30 },
-          ...(shopIds.length ? { branchId: { in: shopIds } } : {}),
-        },
-        include: { items: true },
-      }),
+      salesTotalsByBranch({ branchIds: shopIds, from: today }),
+      salesTotalsByBranch({ branchIds: shopIds, from: day30 }),
       prisma.product.count({ where: { isActive: true } }),
       prisma.sale.findMany({
         where: shopIds.length ? { branchId: { in: shopIds } } : undefined,
@@ -283,18 +262,11 @@ async function CentralDashboard() {
   const units = stocks
     .filter((s) => s.branch.isShop)
     .reduce((sum, s) => sum + s.quantity, 0);
-  const revenueToday = todaySales.reduce(
-    (sum, s) => sum + toNumber(s.total),
-    0,
-  );
-  const revenueMonth = monthSales.reduce(
-    (sum, s) => sum + toNumber(s.total),
-    0,
-  );
-  const unitsSoldMonth = monthSales.reduce(
-    (sum, s) => sum + s.items.reduce((a, i) => a + i.quantity, 0),
-    0,
-  );
+  const todayTotals = addTotals(todayByShop.values());
+  const monthTotals = addTotals(monthByShop.values());
+  const revenueToday = todayTotals.netSales;
+  const revenueMonth = monthTotals.netSales;
+  const unitsSoldMonth = monthTotals.unitsSold;
 
   const maxLoc = Math.max(
     1,
@@ -322,9 +294,7 @@ async function CentralDashboard() {
     const shopStocks = stocks.filter((s) => s.branchId === shop.id);
     const shopUnits = shopStocks.reduce((sum, s) => sum + s.quantity, 0);
     const shopLow = shopStocks.filter((s) => s.quantity <= s.reorderAt).length;
-    const shopRev = todaySales
-      .filter((s) => s.branchId === shop.id)
-      .reduce((sum, s) => sum + toNumber(s.total), 0);
+    const shopRev = todayByShop.get(shop.id)?.netSales ?? 0;
     return { shop, shopUnits, shopLow, shopRev };
   });
 
@@ -350,16 +320,16 @@ async function CentralDashboard() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
-          label="Total revenue"
+          label="Net sales"
           value={formatEtb(revenueMonth)}
-          hint="Last 30 days"
+          hint="Last 30 days, after returns"
           icon={TrendingUp}
           accent="blue"
         />
         <KpiCard
-          label="Total sales"
+          label="Units sold"
           value={`${unitsSoldMonth.toLocaleString("en-ET")} units`}
-          hint="Across all branches · 30d"
+          hint="All shops · last 30 days, after returns"
           icon={ShoppingBag}
           accent="primary"
         />
@@ -403,7 +373,7 @@ async function CentralDashboard() {
             <div className="rounded-lg border border-border bg-[var(--surface-container-low)] p-4">
               <p className="label-caps">Today receipts</p>
               <p className="mt-2 font-data text-xl font-bold">
-                {todaySales.length}
+                {todayTotals.receipts}
               </p>
             </div>
             <div className="rounded-lg border border-border bg-[var(--surface-container-low)] p-4">

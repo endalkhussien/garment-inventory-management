@@ -117,6 +117,7 @@ type ResolvedItem = {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  unitCost: Prisma.Decimal;
   soldAt: Date;
   paymentMethod: PaymentMethod;
   externalReceipt: string | null;
@@ -253,6 +254,7 @@ export async function importExternalSales(
       quantity: line.quantity,
       unitPrice,
       lineTotal,
+      unitCost: match.variant.buyingPrice,
       soldAt,
       paymentMethod: (line.paymentMethod ?? "CASH") as PaymentMethod,
       externalReceipt: emptyToNull(line.externalReceipt?.trim()),
@@ -324,6 +326,7 @@ export async function importExternalSales(
                 quantity: item.quantity,
                 unitPrice: new Prisma.Decimal(item.unitPrice),
                 lineTotal: new Prisma.Decimal(item.lineTotal),
+                unitCost: item.unitCost,
               })),
             },
             payments: {

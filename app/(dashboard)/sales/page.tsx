@@ -4,7 +4,9 @@ import { PosSaleForm } from "@/components/sales/pos-sale-form";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
+import { startOfBusinessDay } from "@/lib/business-time";
 import { prisma } from "@/lib/prisma";
+import { salesTotals } from "@/lib/sales-metrics";
 import {
   branchScope,
   canAccessPath,
@@ -55,10 +57,13 @@ export default async function SalesPage() {
     stockMap[s.variantId][s.branchId] = s.quantity;
   }
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const todaySales = sales.filter((s) => s.createdAt >= today && !s.isReturn);
-  const todayTotal = todaySales.reduce((sum, s) => sum + toNumber(s.total), 0);
+  // Today's figures for the shops this user sees (all of them, not just the list below).
+  const todayTotals = await salesTotals({
+    branchIds: scope.branchId
+      ? [scope.branchId]
+      : allBranches.map((b) => b.id),
+    from: startOfBusinessDay(),
+  });
 
   const shop =
     branches.find((b) => b.id === lockedBranchId) ?? branches[0];
@@ -88,12 +93,19 @@ export default async function SalesPage() {
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Card>
-          <p className="text-xs text-muted">Today&apos;s sales</p>
-          <p className="mt-1 text-xl font-semibold">{formatEtb(todayTotal)}</p>
+          <p className="text-xs text-muted">Today&apos;s net sales</p>
+          <p className="mt-1 text-xl font-semibold">{formatEtb(todayTotals.netSales)}</p>
         </Card>
         <Card>
           <p className="text-xs text-muted">Transactions today</p>
-          <p className="mt-1 text-xl font-semibold">{todaySales.length}</p>
+          <p className="mt-1 text-xl font-semibold">
+            {todayTotals.receipts}
+            {todayTotals.returnReceipts > 0 ? (
+              <span className="ml-2 text-sm font-normal text-muted">
+                + {todayTotals.returnReceipts} returns
+              </span>
+            ) : null}
+          </p>
         </Card>
       </div>
 
