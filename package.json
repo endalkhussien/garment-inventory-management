@@ -15,7 +15,8 @@
     "db:clean": "tsx prisma/clean.ts",
     "db:clear-shops": "tsx prisma/clear-shops.ts",
     "test": "vitest run",
-    "db:migrate:deploy": "prisma migrate deploy"
+    "db:migrate:deploy": "prisma migrate deploy",
+    "user:set-password": "tsx prisma/set-password.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",
