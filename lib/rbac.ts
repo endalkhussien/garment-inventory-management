@@ -30,7 +30,7 @@ function hasValidUser(session: Session | null): session is Session {
 export async function requireSession() {
   const session = await getServerSession(authOptions);
   if (!hasValidUser(session)) {
-    redirect("/login");
+    redirect("/login?error=SessionEnded");
   }
   return session;
 }

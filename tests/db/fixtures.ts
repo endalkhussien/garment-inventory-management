@@ -84,6 +84,7 @@ export async function signInAs(user: TestUser, activeBranchId?: string) {
     branches.find((b) => b.id === activeBranchId) ?? branches[0] ?? null;
   const session: Session = {
     expires: new Date(Date.now() + 3_600_000).toISOString(),
+    sessionId: "",
     user: {
       id: user.id,
       name: user.name,

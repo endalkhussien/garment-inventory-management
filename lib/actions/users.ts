@@ -9,6 +9,7 @@ import { isAdministrator, isShopScopedRole, ROLES } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/rbac";
 import { findRoleByName } from "@/lib/user-access";
+import { revokeUserSessions } from "@/lib/user-sessions";
 import {
   createUserSchema,
   emailFromUsername,
@@ -304,9 +305,19 @@ export async function updateUser(
     const newPassword = parsed.data.password?.trim() ?? "";
     if (newPassword.length > 0) {
       data.passwordHash = await hash(newPassword, 12);
+      data.failedLoginCount = 0;
+      data.lockedUntil = null;
     }
 
     await prisma.user.update({ where: { id }, data });
+    if (newPassword.length > 0) {
+      await revokeUserSessions(
+        id,
+        "PASSWORD_RESET",
+        id === session.user.id ? session.sessionId : null,
+      );
+    }
+    if (deactivating) await revokeUserSessions(id, "DEACTIVATED");
     revalidateUserPaths(id, [...access.branchIds, ...existing.branchIds]);
     return recordActionResult(
       { success: true, id },
@@ -395,6 +406,7 @@ export async function setUserActive(
   }
 
   await prisma.user.update({ where: { id }, data: { isActive } });
+  if (!isActive) await revokeUserSessions(id, "DEACTIVATED");
   revalidateUserPaths(id, existing.branchIds);
   return recordActionResult(
     { success: true, id },
@@ -641,9 +653,15 @@ export async function updateShopLogin(
     const newPassword = parsed.data.password?.trim() ?? "";
     if (newPassword.length > 0) {
       data.passwordHash = await hash(newPassword, 12);
+      data.failedLoginCount = 0;
+      data.lockedUntil = null;
     }
 
     await prisma.user.update({ where: { id: userId }, data });
+    if (newPassword.length > 0) {
+      await revokeUserSessions(userId, "PASSWORD_RESET");
+    }
+    if (!isActive) await revokeUserSessions(userId, "DEACTIVATED");
     revalidateUserPaths(userId, existing.branchIds);
     return recordActionResult(
       { success: true, id: userId },

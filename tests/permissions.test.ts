@@ -61,6 +61,7 @@ function sessionFor(role: string, branchIds: string[], active?: string): Session
   const branches = branchIds.map((id) => ({ id, name: id, code: id }));
   return {
     expires: "",
+    sessionId: "",
     user: {
       id: "u1",
       role: { id: "r1", name: role },

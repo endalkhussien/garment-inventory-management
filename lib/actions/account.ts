@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 
 import { prisma } from "@/lib/prisma";
 import { requireSession } from "@/lib/rbac";
+import { revokeSession, revokeUserSessions } from "@/lib/user-sessions";
 import {
   changePasswordSchema,
   updateMyProfileSchema,
@@ -39,6 +40,8 @@ export async function changeMyPassword(
     where: { id: user.id },
     data: { passwordHash: await hash(parsed.data.newPassword, 12) },
   });
+  // Everyone else holding this account is signed out; this device stays in.
+  await revokeUserSessions(user.id, "PASSWORD_CHANGED", session.sessionId);
 
   revalidatePath("/account");
   return { success: true };
@@ -72,4 +75,27 @@ export async function updateMyProfile(
     }
     return { success: false, error: "Could not update profile." };
   }
+}
+
+/** Sign out one of my other devices. */
+export async function signOutMySession(sessionId: string): Promise<ActionResult> {
+  const session = await requireSession();
+  if (typeof sessionId !== "string" || !sessionId) {
+    return { success: false, error: "Session not found." };
+  }
+  if (sessionId === session.sessionId) {
+    return { success: false, error: "Use Sign out to end this session." };
+  }
+  const count = await revokeSession(sessionId, "REVOKED_BY_USER", session.user.id);
+  if (count === 0) return { success: false, error: "Session not found." };
+  revalidatePath("/account");
+  return { success: true };
+}
+
+/** Sign out every device except this one. */
+export async function signOutMyOtherSessions(): Promise<ActionResult> {
+  const session = await requireSession();
+  await revokeUserSessions(session.user.id, "REVOKED_BY_USER", session.sessionId);
+  revalidatePath("/account");
+  return { success: true };
 }
