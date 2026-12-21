@@ -78,6 +78,7 @@ export default async function MoneyAccountsPage() {
               <th className="px-3 py-3 text-right">Sale receipts</th>
               <th className="px-3 py-3 text-right">Money in</th>
               <th className="px-3 py-3 text-right">Money out</th>
+              <th className="px-3 py-3 text-right">Expenses</th>
               <th className="px-3 py-3 text-right">Balance</th>
             </tr>
           </thead>
@@ -113,6 +114,7 @@ export default async function MoneyAccountsPage() {
                   <td className="px-3 py-2 text-right tabular-nums">{formatEtb(b.salesReceipts)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatEtb(b.moneyIn)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{formatEtb(-b.moneyOut || 0)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{formatEtb(-b.expensesPaid || 0)}</td>
                   <td className={`px-3 py-2 text-right font-semibold tabular-nums ${b.balance < 0 ? "text-danger" : ""}`}>
                     <Link href={`/finance/money?account=${a.id}`} className="hover:underline">
                       {formatEtb(b.balance)}
@@ -123,7 +125,7 @@ export default async function MoneyAccountsPage() {
             })}
             {accounts.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-muted">
+                <td colSpan={9} className="px-3 py-6 text-muted">
                   No accounts yet. Add each shop&apos;s cash box, your bank accounts and mobile money.
                 </td>
               </tr>

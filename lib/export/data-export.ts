@@ -13,6 +13,7 @@ import {
   yesNo,
 } from "@/lib/export/workbook";
 import { prisma } from "@/lib/prisma";
+import { expenseCategoryLabels } from "@/lib/validations/expenses";
 
 export type DataExportOptions = {
   /** When set, scope branch-bound data to this shop/branch. Null/undefined = all (admin). */
@@ -174,6 +175,7 @@ export async function buildDataExport(
       include: {
         branch: { select: { name: true, code: true } },
         createdBy: { select: { name: true, username: true } },
+        moneyAccount: { select: { name: true } },
       },
       orderBy: { expenseDate: "desc" },
     }),
@@ -499,7 +501,10 @@ export async function buildDataExport(
     "Title",
     "Amount (ETB)",
     "Note",
+    "Paid from",
     "Recorded by",
+    "Voided",
+    "Void reason",
   ];
   addSheet(
     wb,
@@ -509,11 +514,14 @@ export async function buildDataExport(
       Date: formatExportDate(e.expenseDate),
       Shop: e.branch.name,
       "Shop code": e.branch.code,
-      Category: e.category,
+      Category: expenseCategoryLabels[e.category] ?? e.category,
       Title: e.title,
       "Amount (ETB)": moneyNumber(e.amount),
       Note: e.note ?? "",
+      "Paid from": e.moneyAccount?.name ?? "",
       "Recorded by": e.createdBy?.name || e.createdBy?.username || "",
+      Voided: e.voidedAt ? "Yes" : "",
+      "Void reason": e.voidReason ?? "",
     })),
   );
   sheetNames.push("Expenses");

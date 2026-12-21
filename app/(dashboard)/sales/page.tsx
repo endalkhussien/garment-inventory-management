@@ -22,22 +22,12 @@ export default async function SalesPage() {
   const shopOnly = isShopRole(session.user.role.name);
   const lockedBranchId = getShopBranchId(session);
 
-  const [allBranches, variants, stocks, sales] = await Promise.all([
+  // Products are searched on demand (see /api/sales/products), not loaded here.
+  const [allBranches, sales] = await Promise.all([
     prisma.branch.findMany({
       where: { isActive: true, ...(shopOnly ? { isShop: true } : {}) },
       orderBy: { name: "asc" },
     }),
-    // Only HQ-priced, active products can be sold.
-    prisma.productVariant.findMany({
-      where: {
-        isActive: true,
-        sellingPrice: { gt: 0 },
-        product: { isActive: true },
-      },
-      include: { product: true },
-      orderBy: { sku: "asc" },
-    }),
-    prisma.finishedGoodsStock.findMany({ where: scope }),
     prisma.sale.findMany({
       where: scope,
       include: { branch: true, items: true },
@@ -50,12 +40,6 @@ export default async function SalesPage() {
     shopOnly && lockedBranchId
       ? allBranches.filter((b) => b.id === lockedBranchId)
       : allBranches.filter((b) => b.isShop || isAdminRole(session.user.role.name));
-
-  const stockMap: Record<string, Record<string, number>> = {};
-  for (const s of stocks) {
-    stockMap[s.variantId] ??= {};
-    stockMap[s.variantId][s.branchId] = s.quantity;
-  }
 
   // Today's figures for the shops this user sees (all of them, not just the list below).
   const todayTotals = await salesTotals({
@@ -76,7 +60,7 @@ export default async function SalesPage() {
           <p className="mt-1 text-sm text-muted">
             {shopOnly
               ? "Register a sale from your shop — product, quantity, and payment."
-              : "Pick shop + product — price filled from pricing."}
+              : "Pick the shop, find the product — price comes from HQ pricing."}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -113,12 +97,6 @@ export default async function SalesPage() {
         <PosSaleForm
           branches={branches.map((b) => ({ id: b.id, name: b.name }))}
           defaultBranchId={shop?.id}
-          variants={variants.map((v) => ({
-            id: v.id,
-            label: `${v.product.name} · ${v.size}/${v.color}`,
-            sellingPrice: toNumber(v.sellingPrice),
-            stockByBranch: stockMap[v.id] ?? {},
-          }))}
         />
       </Card>
 

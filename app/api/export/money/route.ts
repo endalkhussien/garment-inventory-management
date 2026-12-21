@@ -13,6 +13,7 @@ import { moneyHistory, signedAmount } from "@/lib/money";
 import { parseMoneyFilters } from "@/lib/money-filters";
 import { roleHasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
+import { expenseCategoryLabels } from "@/lib/validations/expenses";
 import { moneyEntryTypeLabels } from "@/lib/validations/money";
 
 /** Money movements for the filters on the movements page, as .xlsx. */
@@ -46,8 +47,25 @@ export async function GET(request: NextRequest) {
     "Voided",
     "Void reason",
   ];
+  const shopNames = new Map(
+    (await prisma.branch.findMany({ select: { id: true, name: true } })).map((b) => [b.id, b.name]),
+  );
   const rows = history.rows.map((r) =>
-    r.kind === "sales"
+    r.kind === "expense"
+      ? {
+          Date: r.day,
+          Number: "",
+          Type: `Expense · ${expenseCategoryLabels[r.category]}`,
+          Account: name.get(r.accountId) ?? "",
+          "To account": "",
+          Amount: moneyNumber(-r.amount),
+          Description: `${r.title} (${shopNames.get(r.branchId) ?? ""})`,
+          Reference: "",
+          "Recorded by": r.createdBy ?? "",
+          Voided: r.voidedAt ? "Yes" : "",
+          "Void reason": r.voidReason ?? "",
+        }
+      : r.kind === "sales"
       ? {
           Date: r.day,
           Number: "",

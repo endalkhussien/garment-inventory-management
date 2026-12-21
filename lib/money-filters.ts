@@ -1,7 +1,5 @@
-import type { MoneyEntryType } from "@prisma/client";
-
 import { businessDayKey, startOfBusinessDay, startOfBusinessDayKey } from "@/lib/business-time";
-import type { MoneyHistoryFilter } from "@/lib/money";
+import type { MoneyHistoryFilter, MoneyHistoryType } from "@/lib/money";
 import { MONEY_ENTRY_TYPES } from "@/lib/validations/money";
 
 export type MoneyFilterParams = {
@@ -31,8 +29,10 @@ export function parseMoneyFilters(params: MoneyFilterParams = {}): {
   const nextDay = startOfBusinessDayKey(businessDayKey(to))!;
 
   const type =
-    params.type === "SALES" || (MONEY_ENTRY_TYPES as readonly string[]).includes(params.type ?? "")
-      ? (params.type as MoneyEntryType | "SALES")
+    params.type === "SALES" ||
+    params.type === "EXPENSES" ||
+    (MONEY_ENTRY_TYPES as readonly string[]).includes(params.type ?? "")
+      ? (params.type as MoneyHistoryType)
       : undefined;
 
   return {
