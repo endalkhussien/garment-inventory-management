@@ -39,6 +39,8 @@ export function SettingsForm({ settings }: { settings: AppSettings }) {
             fd.get("defaultFinishedGoodsReorderAt"),
           ),
           payrollDaysPerMonth: Number(fd.get("payrollDaysPerMonth")),
+          vatRegistered: fd.get("vatRegistered") === "on",
+          vatRatePercent: Number(fd.get("vatRatePercent")),
         });
 
         setPending(false);
@@ -196,6 +198,39 @@ export function SettingsForm({ settings }: { settings: AppSettings }) {
             />
             <p className="text-xs text-muted">
               Used to prorate monthly base salary
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">
+          Tax
+        </h2>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              name="vatRegistered"
+              defaultChecked={settings.vatRegistered}
+            />
+            VAT registered (selling prices include VAT)
+          </label>
+          <div className="space-y-1">
+            <Label htmlFor="vatRatePercent">VAT rate (%)</Label>
+            <Input
+              id="vatRatePercent"
+              name="vatRatePercent"
+              type="number"
+              step="0.01"
+              min={0}
+              max={50}
+              required
+              defaultValue={settings.vatRatePercent}
+            />
+            <p className="text-xs text-muted">
+              Applies to new sales only; past sales keep the VAT worked out
+              when they were made
             </p>
           </div>
         </div>

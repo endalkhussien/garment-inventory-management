@@ -7,6 +7,8 @@ import { recordActionResult } from "@/lib/activity-log";
 import { busyDatabaseMessage, failFastOnLocks } from "@/lib/db-locks";
 import { reserveDocumentNumbers } from "@/lib/document-numbers";
 import { removeFinishedGoodsBulk } from "@/lib/finished-goods-stock";
+import { getAppSettings } from "@/lib/settings";
+import { vatIncluded } from "@/lib/vat";
 import { prisma } from "@/lib/prisma";
 import { authorize, resolveActingBranch } from "@/lib/rbac";
 import {
@@ -241,6 +243,7 @@ export async function importExternalSales(
     );
   }
 
+  const settings = await getAppSettings();
   const skipped: string[] = [];
   const duplicates: string[] = [];
   const batchNote = emptyToNull(parsed.data.note);
@@ -360,6 +363,7 @@ export async function importExternalSales(
             customerId: walkIn.id,
             subtotal: new Prisma.Decimal(group.subtotal),
             total: new Prisma.Decimal(group.subtotal),
+            vatAmount: vatIncluded(group.subtotal, settings),
             soldById: resolved.userId,
             createdAt: group.soldAt,
           })),

@@ -57,6 +57,16 @@ export function startOfBusinessDate({ year, month, day }: Ymd): Date {
   return new Date(guess - offsetMs(new Date(first)));
 }
 
+/** Start of a business day given as "YYYY-MM-DD" (e.g. from a date input); null if invalid. */
+export function startOfBusinessDayKey(key: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key.trim());
+  if (!m) return null;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  return startOfBusinessDate({ year, month, day });
+}
+
 /** Start of today (or `daysAgo` days before today) in the business zone. */
 export function startOfBusinessDay(daysAgo = 0, now: Date = new Date()): Date {
   const d = businessDate(now);

@@ -19,6 +19,11 @@ export const appSettingsSchema = z.object({
   defaultMarginPercent: nonNeg,
   defaultFinishedGoodsReorderAt: positiveInt,
   payrollDaysPerMonth: z.coerce.number().int().min(1).max(31),
+  vatRegistered: z.boolean(),
+  vatRatePercent: z.coerce
+    .number()
+    .min(0, "VAT rate must be 0 or more")
+    .max(50, "VAT rate looks too high"),
 });
 
 export type AppSettingsInput = z.infer<typeof appSettingsSchema>;

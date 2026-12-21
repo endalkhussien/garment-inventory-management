@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
+  Landmark,
   LayoutDashboard,
   Layers,
   Package,
@@ -42,6 +43,7 @@ const allSections: NavSection[] = [
       { label: "Dashboard", href: "/", icon: LayoutDashboard },
       { label: "All-shop stock", href: "/central", icon: Warehouse },
       { label: "Finance", href: "/shops/finance", icon: WalletCards },
+      { label: "Money", href: "/finance/money", icon: Landmark },
       { label: "Products", href: "/products", icon: Shirt },
       { label: "Activity", href: "/activity", icon: Activity },
       { label: "Shop Management", href: "/setup/shops", icon: Store },

@@ -10,6 +10,7 @@ import { createNotificationForAdmins } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
 import { authorize, canUseBranch, resolveActingBranch } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
+import { vatIncluded } from "@/lib/vat";
 import {
   returnSchema,
   saleSchema,
@@ -137,6 +138,7 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
   if (!auth.ok) return { success: false, error: auth.error };
   const session = auth.session;
   const data = { ...parsed.data };
+  const settings = await getAppSettings();
 
   const resolved = resolveActingBranch(session, data.branchId);
   if (resolved.error !== undefined) {
@@ -217,6 +219,7 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
           customerId,
           subtotal: new Prisma.Decimal(lineTotal),
           total: new Prisma.Decimal(lineTotal),
+          vatAmount: vatIncluded(lineTotal, settings),
           soldById: session.user.id ?? null,
           items: {
             create: {
@@ -337,6 +340,8 @@ export async function createReturn(input: ReturnInput): Promise<ActionResult> {
           subtotal: original.subtotal.mul(-1),
           discountTotal: original.discountTotal.mul(-1),
           total: original.total.mul(-1),
+          // The VAT charged on the original sale is given back in full.
+          vatAmount: original.vatAmount.mul(-1),
           isReturn: true,
           returnReason: parsed.data.reason,
           originalSaleId: original.id,

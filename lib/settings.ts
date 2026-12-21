@@ -15,6 +15,9 @@ export type AppSettings = {
   defaultMarginPercent: number;
   defaultFinishedGoodsReorderAt: number;
   payrollDaysPerMonth: number;
+  /** Selling prices include VAT at vatRatePercent. */
+  vatRegistered: boolean;
+  vatRatePercent: number;
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -28,6 +31,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultMarginPercent: 30,
   defaultFinishedGoodsReorderAt: 5,
   payrollDaysPerMonth: 30,
+  vatRegistered: true,
+  vatRatePercent: 15,
 };
 
 function mapRow(row: {
@@ -41,6 +46,8 @@ function mapRow(row: {
   defaultMarginPercent: Prisma.Decimal | { toString(): string };
   defaultFinishedGoodsReorderAt: number;
   payrollDaysPerMonth: number;
+  vatRegistered: boolean;
+  vatRatePercent: Prisma.Decimal | { toString(): string };
 }): AppSettings {
   return {
     companyName: row.companyName,
@@ -53,6 +60,8 @@ function mapRow(row: {
     defaultMarginPercent: Number(row.defaultMarginPercent.toString()),
     defaultFinishedGoodsReorderAt: row.defaultFinishedGoodsReorderAt,
     payrollDaysPerMonth: row.payrollDaysPerMonth,
+    vatRegistered: row.vatRegistered,
+    vatRatePercent: Number(row.vatRatePercent.toString()),
   };
 }
 
