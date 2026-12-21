@@ -21,7 +21,8 @@ export const importRestockSchema = z.object({
   branchId: z.string().min(1, "Shop is required"),
   lines: z
     .array(importRestockLineSchema)
-    .min(1, "Add at least one product line"),
+    .min(1, "Add at least one product line")
+    .max(5000, "Import at most 5,000 lines at a time"),
   note: z.string().trim().optional().nullable(),
 });
 

@@ -4,7 +4,10 @@ import type { Session } from "next-auth";
 import { revalidatePath } from "next/cache";
 
 import { recordActionResult } from "@/lib/activity-log";
-import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
+import {
+  addFinishedGoodsBulk,
+  adjustFinishedGoodsWithMovement,
+} from "@/lib/finished-goods-stock";
 import { prisma } from "@/lib/prisma";
 import { authorize, resolveActingBranch } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
@@ -45,35 +48,52 @@ async function resolveRestockBranch(
   return { branchId: resolved.branchId, session: auth.session };
 }
 
-/** Match product code, variant SKU, or product name (case-insensitive). Prefers SKU so restock templates resolve size/color correctly. */
-async function findVariantByCode(code: string) {
-  const normalized = code.trim();
-  if (!normalized) return null;
+/**
+ * Resolves import codes to variant ids, case-insensitively, in two queries.
+ * A variant SKU wins (so template rows hit the right size/color); otherwise a
+ * product code maps to that product's oldest active variant.
+ * Returns a map keyed by the lower-cased, trimmed code.
+ */
+async function findVariantIdsByCodes(codes: string[]) {
+  const keys = Array.from(
+    new Set(codes.map((code) => code.trim().toLowerCase()).filter(Boolean)),
+  );
+  const result = new Map<string, string>();
+  if (keys.length === 0) return result;
 
-  const bySku = await prisma.productVariant.findFirst({
-    where: {
-      isActive: true,
-      sku: { equals: normalized, mode: "insensitive" },
-    },
+  const bySku = await prisma.productVariant.findMany({
+    where: { isActive: true, sku: { in: keys, mode: "insensitive" } },
+    select: { id: true, sku: true },
+    orderBy: { createdAt: "asc" },
   });
-  if (bySku) return bySku;
+  for (const variant of bySku) {
+    const key = variant.sku.toLowerCase();
+    if (!result.has(key)) result.set(key, variant.id);
+  }
 
-  const byProductCode = await prisma.product.findFirst({
-    where: {
-      isActive: true,
-      code: { equals: normalized, mode: "insensitive" },
-    },
-    include: {
+  const remaining = keys.filter((key) => !result.has(key));
+  if (remaining.length === 0) return result;
+
+  const byProductCode = await prisma.product.findMany({
+    where: { isActive: true, code: { in: remaining, mode: "insensitive" } },
+    select: {
+      code: true,
       variants: {
         where: { isActive: true },
         orderBy: { createdAt: "asc" },
         take: 1,
+        select: { id: true },
       },
     },
+    orderBy: { createdAt: "asc" },
   });
-  if (byProductCode?.variants[0]) return byProductCode.variants[0];
+  for (const product of byProductCode) {
+    const key = product.code?.toLowerCase();
+    const variantId = product.variants[0]?.id;
+    if (key && variantId && !result.has(key)) result.set(key, variantId);
+  }
 
-  return null;
+  return result;
 }
 
 export async function restockManually(
@@ -193,36 +213,52 @@ export async function restockImport(
   let imported = 0;
 
   try {
-    await prisma.$transaction(async (tx) => {
-      for (const line of parsed.data.lines) {
-        const variant = await findVariantByCode(line.code);
-        if (!variant) {
-          skipped.push(line.code);
-          continue;
-        }
+    // Look every code up before the transaction, in two queries, so the
+    // transaction only holds the stock writes.
+    const variantIdByCode = await findVariantIdsByCodes(
+      parsed.data.lines.map((line) => line.code),
+    );
 
-        await adjustFinishedGoodsWithMovement(tx, {
-          variantId: variant.id,
+    // One stock line per product: repeated codes (or a SKU and its product
+    // code) are added together.
+    const byVariant = new Map<string, { quantity: number; codes: string[] }>();
+    for (const line of parsed.data.lines) {
+      const variantId = variantIdByCode.get(line.code.trim().toLowerCase());
+      if (!variantId) {
+        skipped.push(line.code);
+        continue;
+      }
+      const entry = byVariant.get(variantId) ?? { quantity: 0, codes: [] };
+      entry.quantity += line.quantity;
+      if (!entry.codes.includes(line.code)) entry.codes.push(line.code);
+      byVariant.set(variantId, entry);
+      imported += 1;
+    }
+
+    if (imported === 0) {
+      throw new Error(
+        skipped.length
+          ? `No matching products for codes: ${skipped.slice(0, 20).join(", ")}${skipped.length > 20 ? ` and ${skipped.length - 20} more` : ""}`
+          : "Nothing to import.",
+      );
+    }
+
+    const note = emptyToNull(parsed.data.note);
+    await prisma.$transaction(
+      (tx) =>
+        addFinishedGoodsBulk(tx, {
           branchId: resolved.branchId,
-          delta: line.quantity,
           type: "RESTOCK_IMPORT",
-          note:
-            emptyToNull(parsed.data.note) ??
-            `Import restock · code ${line.code}`,
           createdById: session?.user?.id ?? null,
           defaultReorderAt: settings.defaultFinishedGoodsReorderAt,
-        });
-        imported += 1;
-      }
-
-      if (imported === 0) {
-        throw new Error(
-          skipped.length
-            ? `No matching products for codes: ${skipped.join(", ")}`
-            : "Nothing to import.",
-        );
-      }
-    });
+          lines: Array.from(byVariant, ([variantId, entry]) => ({
+            variantId,
+            quantity: entry.quantity,
+            note: note ?? `Import restock · code ${entry.codes.join(", ")}`,
+          })),
+        }),
+      { maxWait: 10_000, timeout: 30_000 },
+    );
 
     revalidatePath("/shops/stock");
     revalidatePath("/shops/restock");

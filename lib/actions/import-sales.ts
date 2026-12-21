@@ -4,8 +4,8 @@ import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
 import { recordActionResult } from "@/lib/activity-log";
-import { nextDocumentNumber } from "@/lib/document-numbers";
-import { adjustFinishedGoodsWithMovement } from "@/lib/finished-goods-stock";
+import { reserveDocumentNumbers } from "@/lib/document-numbers";
+import { removeFinishedGoodsBulk } from "@/lib/finished-goods-stock";
 import { prisma } from "@/lib/prisma";
 import { authorize, resolveActingBranch } from "@/lib/rbac";
 import {
@@ -47,68 +47,85 @@ async function resolveBranch(requestedBranchId: string) {
   return { branchId: resolved.branchId, userId: auth.session.user.id };
 }
 
-async function findVariantByCode(code: string) {
-  const normalized = code.trim();
-  const byProductCode = await prisma.product.findFirst({
-    where: {
-      isActive: true,
-      code: { equals: normalized, mode: "insensitive" },
-    },
-    include: {
+type MatchedVariant = {
+  id: string;
+  sellingPrice: Prisma.Decimal;
+  buyingPrice: Prisma.Decimal;
+};
+
+/**
+ * Resolves import codes in two queries, case-insensitively. A product code
+ * wins and maps to that product's oldest active variant; otherwise a variant
+ * SKU. Returns a map keyed by the lower-cased, trimmed code.
+ */
+async function findVariantsByCodes(codes: string[]) {
+  const keys = Array.from(
+    new Set(codes.map((code) => code.trim().toLowerCase()).filter(Boolean)),
+  );
+  const result = new Map<string, MatchedVariant>();
+  if (keys.length === 0) return result;
+
+  const variantFields = { id: true, sellingPrice: true, buyingPrice: true } as const;
+
+  const byProductCode = await prisma.product.findMany({
+    where: { isActive: true, code: { in: keys, mode: "insensitive" } },
+    select: {
+      code: true,
       variants: {
         where: { isActive: true },
         orderBy: { createdAt: "asc" },
         take: 1,
+        select: variantFields,
       },
     },
+    orderBy: { createdAt: "asc" },
   });
-  if (byProductCode?.variants[0]) {
-    return {
-      variant: byProductCode.variants[0],
-      productCode: byProductCode.code ?? byProductCode.variants[0].sku,
-    };
+  for (const product of byProductCode) {
+    const key = product.code?.toLowerCase();
+    const variant = product.variants[0];
+    if (key && variant && !result.has(key)) result.set(key, variant);
   }
 
-  const bySku = await prisma.productVariant.findFirst({
-    where: {
-      isActive: true,
-      sku: { equals: normalized, mode: "insensitive" },
-    },
+  const remaining = keys.filter((key) => !result.has(key));
+  if (remaining.length === 0) return result;
+
+  const bySku = await prisma.productVariant.findMany({
+    where: { isActive: true, sku: { in: remaining, mode: "insensitive" } },
+    select: { ...variantFields, sku: true },
+    orderBy: { createdAt: "asc" },
   });
-  if (bySku) {
-    return { variant: bySku, productCode: bySku.sku };
+  for (const variant of bySku) {
+    const key = variant.sku.toLowerCase();
+    if (!result.has(key)) result.set(key, variant);
   }
-  return null;
+  return result;
 }
 
-/** True when this shop already has a sale for this external receipt. */
-async function externalReceiptExists(
+/** External receipts this shop has already imported, in one query. */
+async function importedExternalReceipts(
   tx: Prisma.TransactionClient,
   branchId: string,
-  external: string,
+  externals: string[],
 ) {
-  const found = await tx.sale.findFirst({
+  if (externals.length === 0) return new Set<string>();
+  const found = await tx.sale.findMany({
     where: {
       branchId,
       isReturn: false,
       OR: [
-        { externalRef: external },
+        { externalRef: { in: externals } },
         // Imports made before externalRef existed
-        { receiptNumber: `EXT-${external}` },
+        { receiptNumber: { in: externals.map((e) => `EXT-${e}`) } },
       ],
     },
-    select: { id: true },
+    select: { externalRef: true, receiptNumber: true },
   });
-  return Boolean(found);
-}
-
-async function nextImportReceipt(
-  tx: Prisma.TransactionClient,
-  branchCode: string,
-  external?: string | null,
-) {
-  if (external) return `EXT-${branchCode}-${external}`;
-  return nextDocumentNumber(tx, "saleImport");
+  const done = new Set<string>();
+  for (const sale of found) {
+    if (sale.externalRef) done.add(sale.externalRef);
+    if (sale.receiptNumber.startsWith("EXT-")) done.add(sale.receiptNumber.slice(4));
+  }
+  return done;
 }
 
 type ResolvedItem = {
@@ -228,10 +245,13 @@ export async function importExternalSales(
   const batchNote = emptyToNull(parsed.data.note);
 
   // Resolve variants outside the txn (reads only)
+  const variantsByCode = await findVariantsByCodes(
+    parsed.data.lines.map((line) => line.code),
+  );
   const resolvedItems: ResolvedItem[] = [];
   for (const line of parsed.data.lines as ImportSaleLineInput[]) {
-    const match = await findVariantByCode(line.code);
-    if (!match) {
+    const variant = variantsByCode.get(line.code.trim().toLowerCase());
+    if (!variant) {
       skipped.push(line.code);
       continue;
     }
@@ -245,16 +265,16 @@ export async function importExternalSales(
     const unitPrice =
       line.unitPrice != null && line.unitPrice > 0
         ? line.unitPrice
-        : Number(match.variant.sellingPrice.toString());
+        : Number(variant.sellingPrice.toString());
     const lineTotal = unitPrice * line.quantity;
 
     resolvedItems.push({
       code: line.code,
-      variantId: match.variant.id,
+      variantId: variant.id,
       quantity: line.quantity,
       unitPrice,
       lineTotal,
-      unitCost: match.variant.buyingPrice,
+      unitCost: variant.buyingPrice,
       soldAt,
       paymentMethod: (line.paymentMethod ?? "CASH") as PaymentMethod,
       externalReceipt: emptyToNull(line.externalReceipt?.trim()),
@@ -284,35 +304,55 @@ export async function importExternalSales(
   let totalRevenue = 0;
 
   try {
-    await prisma.$transaction(async (tx) => {
-      const walkIn = await tx.customer.upsert({
-        where: { id: "seed-customer-walkin" },
-        update: {},
-        create: {
-          id: "seed-customer-walkin",
-          name: "Walk-in customer",
-          isWalkIn: true,
-        },
-      });
+    // A fixed number of statements, whatever the file size: one round trip
+    // per line would run past the transaction time limit on a remote DB.
+    await prisma.$transaction(
+      async (tx) => {
+        const walkIn = await tx.customer.upsert({
+          where: { id: "seed-customer-walkin" },
+          update: {},
+          create: {
+            id: "seed-customer-walkin",
+            name: "Walk-in customer",
+            isWalkIn: true,
+          },
+        });
 
-      for (const group of saleGroups) {
-        if (
-          group.externalReceipt &&
-          (await externalReceiptExists(tx, resolved.branchId, group.externalReceipt))
-        ) {
-          duplicates.push(group.externalReceipt);
-          continue;
+        const alreadyImported = await importedExternalReceipts(
+          tx,
+          resolved.branchId,
+          saleGroups.flatMap((g) => (g.externalReceipt ? [g.externalReceipt] : [])),
+        );
+        const toSave = saleGroups.filter((group) => {
+          if (group.externalReceipt && alreadyImported.has(group.externalReceipt)) {
+            duplicates.push(group.externalReceipt);
+            return false;
+          }
+          return true;
+        });
+        if (toSave.length === 0) {
+          throw new Error(
+            duplicates.length
+              ? `All ${duplicates.length} receipt(s) in this file were already imported for this shop.`
+              : "Nothing to import.",
+          );
         }
 
-        const receiptNumber = await nextImportReceipt(
+        const numbers = await reserveDocumentNumbers(
           tx,
-          branch.code,
-          group.externalReceipt,
+          "saleImport",
+          toSave.filter((g) => !g.externalReceipt).length,
+        );
+        let nextNumber = 0;
+        const receipts = toSave.map((group) =>
+          group.externalReceipt
+            ? `EXT-${branch.code}-${group.externalReceipt}`
+            : numbers[nextNumber++]!,
         );
 
-        const sale = await tx.sale.create({
-          data: {
-            receiptNumber,
+        const sales = await tx.sale.createManyAndReturn({
+          data: toSave.map((group, i) => ({
+            receiptNumber: receipts[i]!,
             externalRef: group.externalReceipt,
             branchId: resolved.branchId,
             customerId: walkIn.id,
@@ -320,50 +360,57 @@ export async function importExternalSales(
             total: new Prisma.Decimal(group.subtotal),
             soldById: resolved.userId,
             createdAt: group.soldAt,
-            items: {
-              create: group.items.map((item) => ({
-                variantId: item.variantId,
-                quantity: item.quantity,
-                unitPrice: new Prisma.Decimal(item.unitPrice),
-                lineTotal: new Prisma.Decimal(item.lineTotal),
-                unitCost: item.unitCost,
-              })),
-            },
-            payments: {
-              create: {
-                method: group.paymentMethod,
-                amount: new Prisma.Decimal(group.subtotal),
-              },
-            },
-          },
+          })),
+          select: { id: true, receiptNumber: true },
+        });
+        const saleIdByReceipt = new Map(sales.map((s) => [s.receiptNumber, s.id]));
+        const saleIds = receipts.map((receipt) => saleIdByReceipt.get(receipt)!);
+
+        await tx.saleItem.createMany({
+          data: toSave.flatMap((group, i) =>
+            group.items.map((item) => ({
+              saleId: saleIds[i]!,
+              variantId: item.variantId,
+              quantity: item.quantity,
+              unitPrice: new Prisma.Decimal(item.unitPrice),
+              lineTotal: new Prisma.Decimal(item.lineTotal),
+              unitCost: item.unitCost,
+            })),
+          ),
+        });
+        await tx.payment.createMany({
+          data: toSave.map((group, i) => ({
+            saleId: saleIds[i]!,
+            method: group.paymentMethod,
+            amount: new Prisma.Decimal(group.subtotal),
+          })),
         });
 
-        for (const item of group.items) {
-          await adjustFinishedGoodsWithMovement(tx, {
-            variantId: item.variantId,
-            branchId: resolved.branchId,
-            delta: -item.quantity,
-            type: "SALE",
-            note: batchNote ?? `External POS import · ${receiptNumber}`,
-            referenceType: "Sale",
-            referenceId: sale.id,
-            createdById: resolved.userId,
-          });
+        // All or nothing: throws (rolling everything back) if any product
+        // does not have enough stock at this shop.
+        await removeFinishedGoodsBulk(tx, {
+          branchId: resolved.branchId,
+          type: "SALE",
+          createdById: resolved.userId,
+          lines: toSave.flatMap((group, i) =>
+            group.items.map((item) => ({
+              variantId: item.variantId,
+              quantity: item.quantity,
+              note: batchNote ?? `External POS import · ${receipts[i]}`,
+              referenceType: "Sale",
+              referenceId: saleIds[i]!,
+            })),
+          ),
+        });
+
+        for (const group of toSave) {
+          imported += 1;
+          lineCount += group.items.length;
+          totalRevenue += group.subtotal;
         }
-
-        imported += 1;
-        lineCount += group.items.length;
-        totalRevenue += group.subtotal;
-      }
-
-      if (imported === 0) {
-        throw new Error(
-          duplicates.length
-            ? `All ${duplicates.length} receipt(s) in this file were already imported for this shop.`
-            : "Nothing to import.",
-        );
-      }
-    });
+      },
+      { maxWait: 10_000, timeout: 60_000 },
+    );
 
     revalidatePath("/shops/sales");
     revalidatePath("/sales");
