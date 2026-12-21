@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
 import { recordActionResult } from "@/lib/activity-log";
+import { busyDatabaseMessage, failFastOnLocks } from "@/lib/db-locks";
 import { reserveDocumentNumbers } from "@/lib/document-numbers";
 import { removeFinishedGoodsBulk } from "@/lib/finished-goods-stock";
 import { prisma } from "@/lib/prisma";
@@ -308,6 +309,7 @@ export async function importExternalSales(
     // per line would run past the transaction time limit on a remote DB.
     await prisma.$transaction(
       async (tx) => {
+        await failFastOnLocks(tx);
         const walkIn = await tx.customer.upsert({
           where: { id: "seed-customer-walkin" },
           update: {},
@@ -450,9 +452,10 @@ export async function importExternalSales(
           error instanceof Prisma.PrismaClientKnownRequestError &&
           error.code === "P2002"
             ? "Some receipts were imported at the same time by someone else. Nothing was saved — try again."
-            : error instanceof Error
+            : busyDatabaseMessage(error) ??
+              (error instanceof Error
               ? error.message
-              : "Import failed. No sales were saved.",
+                : "Import failed. No sales were saved."),
         skipped,
         duplicates,
       },

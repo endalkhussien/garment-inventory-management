@@ -8,6 +8,7 @@ import {
   addFinishedGoodsBulk,
   adjustFinishedGoodsWithMovement,
 } from "@/lib/finished-goods-stock";
+import { busyDatabaseMessage, failFastOnLocks } from "@/lib/db-locks";
 import { prisma } from "@/lib/prisma";
 import { authorize, resolveActingBranch } from "@/lib/rbac";
 import { getAppSettings } from "@/lib/settings";
@@ -141,6 +142,7 @@ export async function restockManually(
     }
 
     await prisma.$transaction(async (tx) => {
+      await failFastOnLocks(tx);
       await adjustFinishedGoodsWithMovement(tx, {
         variantId: parsed.data.variantId,
         branchId: resolved.branchId,
@@ -171,7 +173,9 @@ export async function restockManually(
     return recordActionResult(
       {
         success: false,
-        error: error instanceof Error ? error.message : "Restock failed.",
+        error:
+          busyDatabaseMessage(error) ??
+          (error instanceof Error ? error.message : "Restock failed."),
       },
       {
         action: "RESTOCK",
@@ -245,8 +249,9 @@ export async function restockImport(
 
     const note = emptyToNull(parsed.data.note);
     await prisma.$transaction(
-      (tx) =>
-        addFinishedGoodsBulk(tx, {
+      async (tx) => {
+        await failFastOnLocks(tx);
+        await addFinishedGoodsBulk(tx, {
           branchId: resolved.branchId,
           type: "RESTOCK_IMPORT",
           createdById: session?.user?.id ?? null,
@@ -256,7 +261,8 @@ export async function restockImport(
             quantity: entry.quantity,
             note: note ?? `Import restock · code ${entry.codes.join(", ")}`,
           })),
-        }),
+        });
+      },
       { maxWait: 10_000, timeout: 30_000 },
     );
 
@@ -283,7 +289,9 @@ export async function restockImport(
     return recordActionResult(
       {
         success: false,
-        error: error instanceof Error ? error.message : "Import restock failed.",
+        error:
+          busyDatabaseMessage(error) ??
+          (error instanceof Error ? error.message : "Import restock failed."),
         skipped,
       },
       {

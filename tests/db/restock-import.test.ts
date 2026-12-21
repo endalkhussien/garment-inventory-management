@@ -53,6 +53,50 @@ describe.skipIf(!testDatabaseUrl())("restock import", () => {
     expect(merged.note).toContain(variants[2]!.sku);
   });
 
+  it("gives up quickly, with a clear message, when stock is locked by a stuck session", async () => {
+    const shop = await createShop();
+    const [a, b] = [await createVariant({ sellingPrice: 100 }), await createVariant({ sellingPrice: 100 })];
+    await setStock(a.id, shop.id, 5);
+    await signInAs(await createUser("Stock Manager", [shop.id]));
+
+    // Another session locks one stock row and leaves its transaction open.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const stuck = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`
+          SELECT "quantity" FROM "FinishedGoodsStock"
+          WHERE "variantId" = ${a.id} AND "branchId" = ${shop.id} FOR UPDATE`;
+        locked();
+        await held;
+      },
+      { timeout: 60_000 },
+    );
+    await isLocked;
+
+    const started = Date.now();
+    const result = await restockImport({
+      branchId: shop.id,
+      lines: [
+        { code: b.sku, quantity: 3 },
+        { code: a.sku, quantity: 2 },
+      ],
+      note: "",
+    });
+    const took = Date.now() - started;
+    release();
+    await stuck;
+
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/locked by another unfinished operation/);
+    expect(took).toBeLessThan(15_000);
+    // All or nothing: the unlocked product was not restocked either.
+    expect(await stockOf(b.id, shop.id)).toBe(0);
+    expect(await stockOf(a.id, shop.id)).toBe(5);
+  });
+
   it("changes nothing when no code matches", async () => {
     const shop = await createShop();
     await signInAs(await createUser("Stock Manager", [shop.id]));

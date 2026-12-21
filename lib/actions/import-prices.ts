@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
 import { recordActionResult } from "@/lib/activity-log";
+import { busyDatabaseMessage, failFastOnLocks } from "@/lib/db-locks";
 import {
   applyVariantPriceChange,
   applyVariantPriceChangesBulk,
@@ -160,6 +161,7 @@ export async function importProductPrices(
     // past the time limit on a remote database.
     await prisma.$transaction(
       async (tx) => {
+        await failFastOnLocks(tx);
         const priceChanges: Parameters<
           typeof applyVariantPriceChangesBulk
         >[1]["changes"] = [];
@@ -389,9 +391,10 @@ export async function importProductPrices(
       {
         success: false,
         error:
-          error instanceof Error
+          busyDatabaseMessage(error) ??
+          (error instanceof Error
             ? error.message
-            : "Price import failed. No changes were saved.",
+            : "Price import failed. No changes were saved."),
         skipped,
       },
       {
