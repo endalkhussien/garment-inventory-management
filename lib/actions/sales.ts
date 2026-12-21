@@ -153,6 +153,7 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
       where: { id: data.variantId },
       select: {
         sellingPrice: true,
+        buyingPrice: true,
         isActive: true,
         sku: true,
         product: { select: { isActive: true, name: true } },
@@ -223,6 +224,7 @@ export async function createSale(input: SaleInput): Promise<ActionResult> {
               quantity: data.quantity,
               unitPrice: variant.sellingPrice,
               lineTotal: new Prisma.Decimal(lineTotal),
+              unitCost: variant.buyingPrice,
             },
           },
           payments: {
@@ -333,6 +335,7 @@ export async function createReturn(input: ReturnInput): Promise<ActionResult> {
           branchId: original.branchId,
           customerId: original.customerId,
           subtotal: original.subtotal.mul(-1),
+          discountTotal: original.discountTotal.mul(-1),
           total: original.total.mul(-1),
           isReturn: true,
           returnReason: parsed.data.reason,
@@ -343,7 +346,10 @@ export async function createReturn(input: ReturnInput): Promise<ActionResult> {
               variantId: item.variantId,
               quantity: item.quantity,
               unitPrice: item.unitPrice,
+              discount: item.discount.mul(-1),
               lineTotal: item.lineTotal.mul(-1),
+              // Same cost as the sale, so the return reverses its exact cost.
+              unitCost: item.unitCost,
             })),
           },
           payments: {

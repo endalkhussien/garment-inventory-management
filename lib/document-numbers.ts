@@ -36,6 +36,30 @@ export async function nextCounterValue(
   return Number(rows[0].value);
 }
 
+/**
+ * Reserve `count` consecutive numbers in one statement (for bulk imports).
+ * Returns them in order; an empty list when count is 0.
+ */
+export async function reserveDocumentNumbers(
+  tx: Prisma.TransactionClient,
+  series: DocumentSeries,
+  count: number,
+): Promise<string[]> {
+  if (count <= 0) return [];
+  const key = DOCUMENT_SERIES[series].key;
+  const rows = await tx.$queryRaw<{ value: number }[]>`
+    INSERT INTO "DocumentCounter" ("key", "value", "updatedAt")
+    VALUES (${key}, ${count}, NOW())
+    ON CONFLICT ("key")
+    DO UPDATE SET "value" = "DocumentCounter"."value" + ${count}, "updatedAt" = NOW()
+    RETURNING "value"
+  `;
+  const last = Number(rows[0].value);
+  return Array.from({ length: count }, (_, i) =>
+    formatDocumentNumber(series, last - count + 1 + i),
+  );
+}
+
 export async function nextDocumentNumber(
   tx: Prisma.TransactionClient,
   series: DocumentSeries,

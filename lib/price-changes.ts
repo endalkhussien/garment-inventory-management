@@ -86,17 +86,136 @@ export async function applyVariantPriceChange(
   return { variant: updated, changes: history.length };
 }
 
+/**
+ * Bulk version of applyVariantPriceChange for imports: same rules and the
+ * same audit rows, in three statements whatever the number of changes
+ * (read, one UPDATE … FROM VALUES, one history insert). Changes apply in
+ * order, so a variant listed twice ends at its last price and both changes
+ * are audited. `setCostCache` also stores the new purchase price as the
+ * variant's cost cache, as the single-item import did.
+ */
+export async function applyVariantPriceChangesBulk(
+  tx: Prisma.TransactionClient,
+  params: {
+    changes: Array<{
+      variantId: string;
+      sellingPrice?: Money | null;
+      buyingPrice?: Money | null;
+      setCostCache?: boolean;
+    }>;
+    changedById: string | null;
+    source: PriceChangeSource;
+    reason?: string | null;
+  },
+): Promise<{ changes: number }> {
+  if (params.changes.length === 0) return { changes: 0 };
+
+  const ids = Array.from(new Set(params.changes.map((c) => c.variantId)));
+  const current = await tx.productVariant.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, sellingPrice: true, buyingPrice: true, totalCostCached: true },
+  });
+  const state = new Map(
+    current.map((v) => [
+      v.id,
+      {
+        sellingPrice: v.sellingPrice,
+        buyingPrice: v.buyingPrice,
+        totalCostCached: v.totalCostCached,
+        dirty: false,
+      },
+    ]),
+  );
+
+  const history: Prisma.PriceHistoryCreateManyInput[] = [];
+  for (const change of params.changes) {
+    const variant = state.get(change.variantId);
+    if (!variant) throw new Error("Variant not found.");
+
+    if (change.sellingPrice != null) {
+      const next = toDecimal(change.sellingPrice);
+      if (next.isNegative()) throw new Error("Selling price cannot be negative.");
+      if (!next.equals(variant.sellingPrice)) {
+        history.push({
+          variantId: change.variantId,
+          priceType: "SELLING",
+          oldPrice: variant.sellingPrice,
+          newPrice: next,
+          source: params.source,
+          reason: params.reason ?? null,
+          changedById: params.changedById,
+        });
+        variant.sellingPrice = next;
+        variant.dirty = true;
+      }
+    }
+
+    if (change.buyingPrice != null) {
+      const next = toDecimal(change.buyingPrice);
+      if (next.isNegative()) throw new Error("Purchase price cannot be negative.");
+      if (!next.equals(variant.buyingPrice)) {
+        history.push({
+          variantId: change.variantId,
+          priceType: "STANDARD_COST",
+          oldPrice: variant.buyingPrice,
+          newPrice: next,
+          source: params.source,
+          reason: params.reason ?? null,
+          changedById: params.changedById,
+        });
+        variant.buyingPrice = next;
+        variant.dirty = true;
+      }
+      if (change.setCostCache && !next.equals(variant.totalCostCached)) {
+        variant.totalCostCached = next;
+        variant.dirty = true;
+      }
+    }
+  }
+
+  const rows = Array.from(state).filter(([, v]) => v.dirty);
+  if (rows.length > 0) {
+    const values = rows.map(
+      ([id, v]) =>
+        Prisma.sql`(${id}, ${v.sellingPrice.toString()}::numeric, ${v.buyingPrice.toString()}::numeric, ${v.totalCostCached.toString()}::numeric)`,
+    );
+    await tx.$executeRaw`
+      UPDATE "ProductVariant" AS v
+      SET "sellingPrice" = c.sell,
+          "buyingPrice" = c.buy,
+          "totalCostCached" = c.cost,
+          "updatedAt" = NOW()
+      FROM (VALUES ${Prisma.join(values)}) AS c(id, sell, buy, cost)
+      WHERE v."id" = c.id
+    `;
+  }
+  if (history.length > 0) {
+    await tx.priceHistory.createMany({ data: history });
+  }
+  return { changes: history.length };
+}
+
+type InitialPrices = {
+  variantId: string;
+  sellingPrice: Money;
+  buyingPrice: Money;
+  changedById: string | null;
+  source: PriceChangeSource;
+};
+
 /** Record the opening prices of a newly created variant. */
 export async function recordInitialPrices(
   tx: Prisma.TransactionClient,
-  params: {
-    variantId: string;
-    sellingPrice: Money;
-    buyingPrice: Money;
-    changedById: string | null;
-    source: PriceChangeSource;
-  },
+  params: InitialPrices,
 ) {
+  const rows = initialPriceRows(params);
+  if (rows.length > 0) await tx.priceHistory.createMany({ data: rows });
+}
+
+/** The audit rows recordInitialPrices writes, for callers that batch them. */
+export function initialPriceRows(
+  params: InitialPrices,
+): Prisma.PriceHistoryCreateManyInput[] {
   const rows: Prisma.PriceHistoryCreateManyInput[] = [];
   const zero = new Prisma.Decimal(0);
   const sell = toDecimal(params.sellingPrice);
@@ -121,5 +240,5 @@ export async function recordInitialPrices(
       changedById: params.changedById,
     });
   }
-  if (rows.length > 0) await tx.priceHistory.createMany({ data: rows });
+  return rows;
 }

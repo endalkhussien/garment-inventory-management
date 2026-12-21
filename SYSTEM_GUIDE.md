@@ -231,17 +231,21 @@ Approval (large stock-out, price under cost, stocktake, …)
 
 ### 5.7 Finance P&L (admin)
 
-Over a date range (e.g. last N days) and selected shops:
+All sales figures (dashboard, Sales page, Finance, All-shop stock) come from one module, `lib/sales-metrics.ts`, and are summed in the database, so every page shows the same numbers.
 
 | Line | Meaning |
 |------|---------|
-| Revenue | Non-return sale lines |
-| − Returns | Return sales |
-| − COGS | `buyingPrice × qty` |
-| = Gross | Rough gross margin |
+| Gross sales | Sale line totals (after discounts) |
+| − Returns | Return line totals; a return counts on the day it is made |
+| = Net sales | What the dashboard and Sales page call "net sales" |
+| − Cost of goods sold | Units sold × **cost when sold** (`SaleItem.unitCost`), less units returned × that same cost |
+| = Gross profit | Net sales − cost of goods |
 | − Expenses | Operating expense records |
-| − Staff estimate | Prorated salaries + commission % of revenue (employee fields) |
+| − Staff estimate | Prorated salaries + commission on the shop's net sales (employee fields) |
 | = Net after staff | Bottom line used on the page |
+
+- Each sale line stores its cost price at the time of sale, so later cost changes do not alter past profit. Sales made before this was added were given the cost price of the day of the migration as an estimate.
+- Days follow the shops' time zone (`BUSINESS_TIME_ZONE`, default `Africa/Addis_Ababa`), not the server's, so "today" starts at local midnight.
 
 Charts: trends, shop comparison, payment/expense mix.
 

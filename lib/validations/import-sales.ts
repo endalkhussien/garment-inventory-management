@@ -25,7 +25,8 @@ export const importSalesSchema = z.object({
   note: z.string().trim().optional().nullable(),
   lines: z
     .array(importSaleLineSchema)
-    .min(1, "Add at least one sale line"),
+    .min(1, "Add at least one sale line")
+    .max(5000, "Import at most 5,000 lines at a time"),
 });
 
 export type ImportSaleLineInput = z.infer<typeof importSaleLineSchema>;

@@ -12,7 +12,10 @@ import { KpiCard } from "@/components/dashboard/kpi-card";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { formatEtb, toNumber } from "@/lib/format";
+import { startOfBusinessDay } from "@/lib/business-time";
+import { expensesByBranch } from "@/lib/expense-metrics";
 import { prisma } from "@/lib/prisma";
+import { addTotals, salesByProduct, salesTotalsByBranch } from "@/lib/sales-metrics";
 import { requirePermission } from "@/lib/rbac";
 
 function parseShopIds(raw?: string): string[] {
@@ -68,16 +71,15 @@ export default async function CentralInventoryPage({
 
   const days = Math.min(90, Math.max(1, Number(searchParams?.days ?? 30) || 30));
   const view = searchParams?.view ?? "overview";
-  const since = new Date();
-  since.setHours(0, 0, 0, 0);
-  since.setDate(since.getDate() - (days - 1));
+  const since = startOfBusinessDay(days - 1);
+  const salesFilter = { branchIds: filterIds, from: since, categoryId };
 
   const shopWhere =
     filterIds.length > 0
       ? { branchId: { in: filterIds } }
       : { branchId: "__none__" };
 
-  const [stocks, sales, movements, expenses] = await Promise.all([
+  const [stocks, byShop, productRows, movements, expenseByShop] = await Promise.all([
     prisma.finishedGoodsStock.findMany({
       where: {
         ...shopWhere,
@@ -91,28 +93,8 @@ export default async function CentralInventoryPage({
       },
       orderBy: { quantity: "asc" },
     }),
-    prisma.sale.findMany({
-      where: {
-        ...shopWhere,
-        createdAt: { gte: since },
-        isReturn: false,
-        ...(categoryId
-          ? {
-              items: {
-                some: { variant: { product: { categoryId } } },
-              },
-            }
-          : {}),
-      },
-      include: {
-        items: {
-          include: {
-            variant: { include: { product: { include: { category: true } } } },
-          },
-        },
-        branch: true,
-      },
-    }),
+    salesTotalsByBranch(salesFilter),
+    salesByProduct(salesFilter, 500),
     prisma.finishedGoodsMovement.findMany({
       where: {
         ...shopWhere,
@@ -128,12 +110,7 @@ export default async function CentralInventoryPage({
       orderBy: { createdAt: "desc" },
       take: 50,
     }),
-    prisma.expense.findMany({
-      where: {
-        ...shopWhere,
-        expenseDate: { gte: since },
-      },
-    }),
+    expensesByBranch({ branchIds: filterIds, from: since }),
   ]);
 
   const scopeLabel =
@@ -150,57 +127,24 @@ export default async function CentralInventoryPage({
   );
   const lowStock = stocks.filter((s) => s.quantity <= s.reorderAt);
 
-  let revenue = 0;
-  let cogs = 0;
-  const productSales = new Map<
-    string,
-    { name: string; code: string; qty: number; revenue: number; cogs: number }
-  >();
-  const shopRevenue = new Map<string, number>();
-
-  for (const sale of sales) {
-    for (const item of sale.items) {
-      if (
-        categoryId &&
-        item.variant.product.categoryId !== categoryId
-      ) {
-        continue;
-      }
-      const buy = toNumber(item.variant.buyingPrice);
-      const lineCogs = buy * item.quantity;
-      const lineRev = toNumber(item.lineTotal);
-      revenue += lineRev;
-      cogs += lineCogs;
-      shopRevenue.set(
-        sale.branchId,
-        (shopRevenue.get(sale.branchId) ?? 0) + lineRev,
-      );
-      const key = item.variant.productId;
-      const prev = productSales.get(key) ?? {
-        name: item.variant.product.name,
-        code: item.variant.product.code ?? item.variant.sku,
-        qty: 0,
-        revenue: 0,
-        cogs: 0,
-      };
-      prev.qty += item.quantity;
-      prev.revenue += lineRev;
-      prev.cogs += lineCogs;
-      productSales.set(key, prev);
-    }
-  }
-
-  const expenseTotal = expenses.reduce(
-    (sum, e) => sum + toNumber(e.amount),
+  const totals = addTotals(byShop.values());
+  const revenue = totals.netSales;
+  const cogs = totals.cogs;
+  const expenseTotal = Array.from(expenseByShop.values()).reduce(
+    (sum, v) => sum + v,
     0,
   );
   // Expenses are not product-category specific — omit from net when category filter is on
-  const grossProfit = revenue - cogs;
+  const grossProfit = totals.grossProfit;
   const netProfit = categoryId ? grossProfit : grossProfit - expenseTotal;
 
-  const ranked = Array.from(productSales.values()).sort(
-    (a, b) => b.qty - a.qty,
-  );
+  const ranked = productRows.map((p) => ({
+    name: p.name,
+    code: p.code ?? "",
+    qty: p.unitsSold,
+    revenue: p.netSales,
+    cogs: p.cogs,
+  }));
 
   // Per-shop rollup for table
   const shopRows = allShops
@@ -213,15 +157,15 @@ export default async function CentralInventoryPage({
         0,
       );
       const low = shopStocks.filter((s) => s.quantity <= s.reorderAt).length;
-      const shopRev = shopRevenue.get(shop.id) ?? 0;
-      const shopSales = sales.filter((s) => s.branchId === shop.id);
+      const shopTotals = byShop.get(shop.id);
+      const shopRev = shopTotals?.netSales ?? 0;
       return {
         shop,
         units,
         value,
         low,
         shopRev,
-        receipts: shopSales.length,
+        receipts: shopTotals?.receipts ?? 0,
       };
     });
 
@@ -379,9 +323,9 @@ export default async function CentralInventoryPage({
           icon={AlertTriangle}
         />
         <KpiCard
-          label={`Sales (${days}d)`}
+          label={`Net sales (${days}d)`}
           value={formatEtb(revenue)}
-          hint={`${sales.length} receipts`}
+          hint={`${totals.receipts} receipts${totals.returnReceipts ? ` · ${totals.returnReceipts} returns` : ""}`}
           icon={Store}
         />
         <KpiCard
@@ -396,7 +340,7 @@ export default async function CentralInventoryPage({
         <Card>
           <p className="text-xs text-muted">Gross profit</p>
           <p className="text-xl font-semibold">{formatEtb(grossProfit)}</p>
-          <p className="text-xs text-muted">Rev − COGS {formatEtb(cogs)}</p>
+          <p className="text-xs text-muted">Net sales − cost of goods {formatEtb(cogs)}</p>
         </Card>
         <Card>
           <p className="text-xs text-muted">Expenses</p>

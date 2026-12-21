@@ -13,9 +13,22 @@ import {
   computeShopCommission,
   formatCommissionRate,
 } from "@/lib/commission";
+import { businessDayKeys, startOfBusinessDay } from "@/lib/business-time";
+import {
+  expensesByBranch,
+  expensesByCategory,
+  expensesByDay,
+} from "@/lib/expense-metrics";
 import { formatEtb, toNumber } from "@/lib/format";
 import { prisma } from "@/lib/prisma";
 import { isAdminRole, requireSession } from "@/lib/rbac";
+import {
+  addTotals,
+  marginPercent,
+  paymentsByMethod,
+  salesByDay,
+  salesTotalsByBranch,
+} from "@/lib/sales-metrics";
 import { expenseCategoryLabels } from "@/lib/validations/expenses";
 import { paymentMethodLabels } from "@/lib/validations/sales";
 
@@ -66,42 +79,44 @@ export default async function FinancePage({
       : allShops.map((s) => s.id);
 
   const days = Math.min(90, Math.max(1, Number(searchParams?.days ?? 30) || 30));
-  const since = new Date();
-  since.setHours(0, 0, 0, 0);
-  since.setDate(since.getDate() - (days - 1));
+  const since = startOfBusinessDay(days - 1);
 
   const shopWhere =
     filterIds.length > 0
       ? { branchId: { in: filterIds } }
       : { branchId: "__none__" };
 
-  const [sales, expenses, staff] = await Promise.all([
+  const salesFilter = { branchIds: filterIds, from: since, categoryId };
+  const expenseFilter = { branchIds: filterIds, from: since };
+
+  const [
+    byShop,
+    byDay,
+    methodTotals,
+    expenseByShop,
+    expenseByCat,
+    expenseByDay,
+    sales,
+    staff,
+  ] = await Promise.all([
+    salesTotalsByBranch(salesFilter),
+    salesByDay(salesFilter),
+    // Payments are per receipt, so they are only meaningful without a category filter.
+    categoryId ? Promise.resolve(new Map<string, number>()) : paymentsByMethod(salesFilter),
+    expensesByBranch(expenseFilter),
+    categoryId ? Promise.resolve(new Map<string, number>()) : expensesByCategory(expenseFilter),
+    categoryId ? Promise.resolve(new Map<string, number>()) : expensesByDay(expenseFilter),
     prisma.sale.findMany({
       where: {
         ...shopWhere,
         createdAt: { gte: since },
         ...(categoryId
-          ? {
-              items: {
-                some: { variant: { product: { categoryId } } },
-              },
-            }
+          ? { items: { some: { variant: { product: { categoryId } } } } }
           : {}),
       },
-      include: {
-        payments: true,
-        items: {
-          include: {
-            variant: { include: { product: true } },
-          },
-        },
-        branch: true,
-      },
+      include: { branch: true },
       orderBy: { createdAt: "desc" },
-    }),
-    prisma.expense.findMany({
-      where: { ...shopWhere, expenseDate: { gte: since } },
-      orderBy: { expenseDate: "desc" },
+      take: 40,
     }),
     prisma.employee.findMany({
       where: {
@@ -111,39 +126,17 @@ export default async function FinancePage({
     }),
   ]);
 
-  // Line-level revenue/cogs so category filters stay accurate
-  let revenue = 0;
-  let returnTotal = 0;
-  let cogs = 0;
-  const saleTotalsFiltered = new Map<string, number>();
+  const totals = addTotals(byShop.values());
+  const revenue = totals.grossSales;
+  const returnTotal = totals.returns;
+  const cogs = totals.cogs;
+  const grossProfit = totals.grossProfit;
+  const unitsSold = totals.unitsSold;
 
-  for (const s of sales) {
-    for (const item of s.items) {
-      if (categoryId && item.variant.product.categoryId !== categoryId) {
-        continue;
-      }
-      const line = toNumber(item.lineTotal);
-      const buy = toNumber(item.variant.buyingPrice) * item.quantity;
-      if (s.isReturn) {
-        returnTotal += Math.abs(line);
-      } else {
-        revenue += line;
-        cogs += buy;
-      }
-      saleTotalsFiltered.set(
-        s.id,
-        (saleTotalsFiltered.get(s.id) ?? 0) + (s.isReturn ? -Math.abs(line) : line),
-      );
-    }
-  }
-
-  const salesOnly = sales.filter((s) => !s.isReturn);
-
-  const expenseTotal = expenses.reduce(
-    (sum, e) => sum + toNumber(e.amount),
-    0,
-  );
-  const grossProfit = revenue - returnTotal - cogs;
+  // Expenses are not tied to products: left out when a category filter is on.
+  const expenseTotal = categoryId
+    ? 0
+    : Array.from(expenseByShop.values()).reduce((sum, v) => sum + v, 0);
   const netBeforeStaff = grossProfit - expenseTotal;
 
   // Staff cost estimate: monthly salary * (days/30) + commission on that staff's shop sales.
@@ -152,32 +145,13 @@ export default async function FinancePage({
     staff.reduce((sum, e) => sum + toNumber(e.monthlyBaseSalary), 0) *
     (days / 30);
 
-  const salesByBranch = new Map<string, { unitsSold: number; revenue: number }>();
-  for (const s of sales) {
-    if (s.isReturn) continue;
-    let units = 0;
-    let rev = 0;
-    for (const item of s.items) {
-      if (categoryId && item.variant.product.categoryId !== categoryId) {
-        continue;
-      }
-      units += item.quantity;
-      rev += toNumber(item.lineTotal);
-    }
-    const cur = salesByBranch.get(s.branchId) ?? {
-      unitsSold: 0,
-      revenue: 0,
-    };
-    cur.unitsSold += units;
-    cur.revenue += rev;
-    salesByBranch.set(s.branchId, cur);
-  }
-
   const commissionByStaff = new Map(
     staff.map((e) => {
-      const shopSales = e.branchId
-        ? salesByBranch.get(e.branchId) ?? { unitsSold: 0, revenue: 0 }
-        : { unitsSold: 0, revenue: 0 };
+      const shop = e.branchId ? byShop.get(e.branchId) : undefined;
+      const shopSales = {
+        unitsSold: shop?.unitsSold ?? 0,
+        revenue: shop?.netSales ?? 0,
+      };
       return [e.id, computeShopCommission(e, shopSales)] as const;
     }),
   );
@@ -188,104 +162,44 @@ export default async function FinancePage({
   const staffCost = salaryPortion + commissionPortion;
   const netAfterStaff = netBeforeStaff - staffCost;
 
-  const unitsSold = salesOnly.reduce((sum, s) => {
-    return (
-      sum +
-      s.items.reduce((a, i) => {
-        if (categoryId && i.variant.product.categoryId !== categoryId) {
-          return a;
-        }
-        return a + i.quantity;
-      }, 0)
-    );
-  }, 0);
-
   const byMethod: Record<string, number> = {
-    CASH: 0,
-    MOBILE_MONEY: 0,
-    BANK_TRANSFER: 0,
+    CASH: methodTotals.get("CASH") ?? 0,
+    MOBILE_MONEY: methodTotals.get("MOBILE_MONEY") ?? 0,
+    BANK_TRANSFER: methodTotals.get("BANK_TRANSFER") ?? 0,
   };
-  // Payments are whole-receipt: only show when no category filter
-  if (!categoryId) {
-    for (const s of salesOnly) {
-      for (const p of s.payments) {
-        byMethod[p.method] =
-          (byMethod[p.method] ?? 0) + toNumber(p.amount);
-      }
-    }
-  }
+  const byExpenseCat = expenseByCat;
 
-  const byExpenseCat = new Map<string, number>();
-  if (!categoryId) {
-    for (const e of expenses) {
-      byExpenseCat.set(
-        e.category,
-        (byExpenseCat.get(e.category) ?? 0) + toNumber(e.amount),
-      );
-    }
-  }
-
-  // Daily trend
-  const dayMap = new Map<string, { sales: number; expenses: number }>();
-  for (let i = 0; i < days; i++) {
-    const d = new Date(since);
-    d.setDate(since.getDate() + i);
-    const key = d.toLocaleDateString("en-ET", {
+  // Daily trend (business days in the shops' time zone)
+  const trend = businessDayKeys(since).map((key) => {
+    const [y, m, d] = key.split("-").map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-ET", {
       month: "short",
       day: "numeric",
+      timeZone: "UTC",
     });
-    dayMap.set(key, { sales: 0, expenses: 0 });
-  }
-  for (const s of salesOnly) {
-    const key = s.createdAt.toLocaleDateString("en-ET", {
-      month: "short",
-      day: "numeric",
-    });
-    const row = dayMap.get(key);
-    const amt = saleTotalsFiltered.get(s.id);
-    if (row && amt !== undefined && amt > 0) row.sales += amt;
-  }
-  if (!categoryId) {
-    for (const e of expenses) {
-      const key = e.expenseDate.toLocaleDateString("en-ET", {
-        month: "short",
-        day: "numeric",
-      });
-      const row = dayMap.get(key);
-      if (row) row.expenses += toNumber(e.amount);
-    }
-  }
-  const trend = Array.from(dayMap.entries()).map(([date, v]) => ({
-    date,
-    sales: Math.round(v.sales * 100) / 100,
-    expenses: Math.round(v.expenses * 100) / 100,
-  }));
+    return {
+      date,
+      sales: byDay.get(key)?.netSales ?? 0,
+      expenses: expenseByDay.get(key) ?? 0,
+    };
+  });
 
   // Shop compare
   const shopCompare = allShops
     .filter((s) => filterIds.includes(s.id))
     .map((shop) => {
-      let rev = 0;
-      let shopCogs = 0;
-      for (const s of salesOnly.filter((x) => x.branchId === shop.id)) {
-        for (const item of s.items) {
-          if (categoryId && item.variant.product.categoryId !== categoryId) {
-            continue;
-          }
-          rev += toNumber(item.lineTotal);
-          shopCogs += toNumber(item.variant.buyingPrice) * item.quantity;
-        }
-      }
+      const t = byShop.get(shop.id);
       return {
         label: shop.name.length > 12 ? shop.name.slice(0, 12) + "…" : shop.name,
-        revenue: Math.round(rev * 100) / 100,
-        cogs: Math.round(shopCogs * 100) / 100,
-        profit: Math.round((rev - shopCogs) * 100) / 100,
+        revenue: t?.netSales ?? 0,
+        cogs: t?.cogs ?? 0,
+        profit: t?.grossProfit ?? 0,
       };
     });
 
-  const marginPct = revenue > 0 ? (grossProfit / revenue) * 100 : 0;
-  const netMarginPct = revenue > 0 ? (netAfterStaff / revenue) * 100 : 0;
+  const marginPct = marginPercent(totals);
+  const netMarginPct =
+    totals.netSales > 0 ? (netAfterStaff / totals.netSales) * 100 : 0;
 
   const shopsParam = searchParams?.shops ?? "all";
   const qs = (patch: {
@@ -315,16 +229,16 @@ export default async function FinancePage({
 
   const pnlRows = [
     { label: "Gross sales", amount: revenue, tone: "default" as const },
-    { label: "Returns", amount: -returnTotal, tone: "muted" as const },
-    { label: "COGS", amount: -cogs, tone: "muted" as const },
+    { label: "Returns", amount: -returnTotal || 0, tone: "muted" as const },
+    { label: "Cost of goods sold", amount: -cogs || 0, tone: "muted" as const },
     {
       label: "Gross profit",
       amount: grossProfit,
       tone: "emphasis" as const,
       hint: `${marginPct.toFixed(1)}% margin`,
     },
-    { label: "Operating expenses", amount: -expenseTotal, tone: "muted" as const },
-    { label: "Staff (salary + commission)", amount: -staffCost, tone: "muted" as const },
+    { label: "Operating expenses", amount: -expenseTotal || 0, tone: "muted" as const },
+    { label: "Staff (salary + commission)", amount: -staffCost || 0, tone: "muted" as const },
     {
       label: "Net profit",
       amount: netAfterStaff,
@@ -412,12 +326,13 @@ export default async function FinancePage({
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
-          <p className="text-xs font-medium uppercase text-muted">Sales</p>
+          <p className="text-xs font-medium uppercase text-muted">Net sales</p>
           <p className="mt-1 text-2xl font-semibold tabular-nums">
-            {formatEtb(revenue)}
+            {formatEtb(totals.netSales)}
           </p>
           <p className="text-xs text-muted">
-            {salesOnly.length} receipts · {unitsSold} units
+            {totals.receipts} receipts · {unitsSold} units
+            {totals.returnReceipts > 0 ? ` · ${totals.returnReceipts} returns` : ""}
           </p>
         </Card>
         <Card>
