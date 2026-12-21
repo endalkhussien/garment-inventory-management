@@ -1,4 +1,4 @@
-import { Prisma, type MoneyEntryType } from "@prisma/client";
+import { Prisma, type ExpenseCategory, type MoneyEntryType } from "@prisma/client";
 
 import { BUSINESS_TIME_ZONE, businessDayKey } from "@/lib/business-time";
 import { prisma } from "@/lib/prisma";
@@ -11,7 +11,8 @@ import { utcTimestamp } from "@/lib/sql-time";
  * from its opening date on:
  * - money movements (capital in, other income and transfers in; drawings and
  *   transfers out), voided ones left out;
- * - the sale payments that land in it (returns are negative payments).
+ * - the sale payments that land in it (returns are negative payments);
+ * - shop expenses paid from it, voided ones left out.
  *
  * A sale payment lands in the account set up for its payment method at the
  * sale's shop, or else in the business-wide account for that method. Payments
@@ -40,6 +41,8 @@ export type AccountBalance = {
   moneyOut: number;
   /** Net sale payments (after returns). */
   salesReceipts: number;
+  /** Shop expenses paid from the account. */
+  expensesPaid: number;
   balance: number;
 };
 
@@ -48,7 +51,9 @@ export async function accountBalances(before?: Date): Promise<Map<string, Accoun
   const until = before ? Prisma.sql`AND e."entryDate" < ${utcTimestamp(before)}` : Prisma.empty;
   const untilSale = before ? Prisma.sql`AND r."createdAt" < ${utcTimestamp(before)}` : Prisma.empty;
 
-  const [accounts, entries, receipts] = await Promise.all([
+  const untilExpense = before ? Prisma.sql`AND x."expenseDate" < ${utcTimestamp(before)}` : Prisma.empty;
+
+  const [accounts, entries, receipts, expenses] = await Promise.all([
     prisma.moneyAccount.findMany({ select: { id: true, openingBalance: true } }),
     prisma.$queryRaw<{ id: string; moneyIn: Prisma.Decimal; moneyOut: Prisma.Decimal }[]>`
       SELECT a."id",
@@ -74,10 +79,18 @@ export async function accountBalances(before?: Date): Promise<Map<string, Accoun
       WHERE r."createdAt" >= a."openingDate" ${untilSale}
       GROUP BY a."id"
     `,
+    prisma.$queryRaw<{ id: string; paid: Prisma.Decimal }[]>`
+      SELECT a."id", COALESCE(SUM(x."amount"), 0) AS "paid"
+      FROM "Expense" x
+      JOIN "MoneyAccount" a ON a."id" = x."moneyAccountId"
+      WHERE x."voidedAt" IS NULL AND x."expenseDate" >= a."openingDate" ${untilExpense}
+      GROUP BY a."id"
+    `,
   ]);
 
   const entryMap = new Map(entries.map((e) => [e.id, e]));
   const receiptMap = new Map(receipts.map((r) => [r.id, Number(r.receipts)]));
+  const expenseMap = new Map(expenses.map((x) => [x.id, Number(x.paid)]));
   const result = new Map<string, AccountBalance>();
   for (const account of accounts) {
     const opening = Number(account.openingBalance);
@@ -85,12 +98,14 @@ export async function accountBalances(before?: Date): Promise<Map<string, Accoun
     const moneyIn = e ? Number(e.moneyIn) : 0;
     const moneyOut = e ? Number(e.moneyOut) : 0;
     const salesReceipts = receiptMap.get(account.id) ?? 0;
+    const expensesPaid = expenseMap.get(account.id) ?? 0;
     result.set(account.id, {
       openingBalance: opening,
       moneyIn,
       moneyOut,
       salesReceipts,
-      balance: round2(opening + moneyIn - moneyOut + salesReceipts),
+      expensesPaid,
+      balance: round2(opening + moneyIn - moneyOut + salesReceipts - expensesPaid),
     });
   }
   return result;
@@ -124,14 +139,16 @@ export async function unassignedPayments(since?: Date): Promise<UnassignedPaymen
   }));
 }
 
+export type MoneyHistoryType = MoneyEntryType | "SALES" | "EXPENSES";
+
 export type MoneyHistoryFilter = {
   /** Inclusive start (start of a business day). */
   from: Date;
   /** Exclusive end. */
   to: Date;
   accountId?: string;
-  /** A movement type, or "SALES" for daily sale receipts. */
-  type?: MoneyEntryType | "SALES";
+  /** A movement type, "SALES" for daily sale receipts or "EXPENSES" for shop expenses paid. */
+  type?: MoneyHistoryType;
   includeVoided?: boolean;
 };
 
@@ -159,6 +176,20 @@ export type MoneyHistoryRow =
       accountId: string;
       amount: number;
       payments: number;
+    }
+  | {
+      kind: "expense";
+      id: string;
+      day: string;
+      accountId: string;
+      amount: number;
+      category: ExpenseCategory;
+      title: string;
+      branchId: string;
+      createdBy: string | null;
+      createdAt: Date;
+      voidedAt: Date | null;
+      voidReason: string | null;
     };
 
 const HISTORY_LIMIT = 500;
@@ -172,15 +203,16 @@ export async function moneyHistory(
   f: MoneyHistoryFilter,
   limit = HISTORY_LIMIT,
 ): Promise<{ rows: MoneyHistoryRow[]; truncated: boolean }> {
-  const wantEntries = f.type !== "SALES";
+  const wantEntries = f.type !== "SALES" && f.type !== "EXPENSES";
   const wantSales = f.type === undefined || f.type === "SALES";
+  const wantExpenses = f.type === undefined || f.type === "EXPENSES";
 
-  const [entries, sales] = await Promise.all([
+  const [entries, sales, expenses] = await Promise.all([
     wantEntries
       ? prisma.moneyEntry.findMany({
           where: {
             entryDate: { gte: f.from, lt: f.to },
-            ...(f.type && f.type !== "SALES" ? { type: f.type } : {}),
+            ...(f.type ? { type: f.type as MoneyEntryType } : {}),
             ...(f.accountId
               ? { OR: [{ accountId: f.accountId }, { toAccountId: f.accountId }] }
               : {}),
@@ -205,6 +237,18 @@ export async function moneyHistory(
           GROUP BY 1, r."accountId"
         `
       : Promise.resolve([]),
+    wantExpenses
+      ? prisma.expense.findMany({
+          where: {
+            expenseDate: { gte: f.from, lt: f.to },
+            moneyAccountId: f.accountId ?? { not: null },
+            ...(f.includeVoided ? {} : { voidedAt: null }),
+          },
+          include: { createdBy: { select: { name: true, username: true } } },
+          orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }],
+          take: limit + 1,
+        })
+      : Promise.resolve([]),
   ]);
 
   const rows: MoneyHistoryRow[] = [
@@ -226,6 +270,22 @@ export async function moneyHistory(
         voidReason: e.voidReason,
       }),
     ),
+    ...expenses.slice(0, limit).map(
+      (x): MoneyHistoryRow => ({
+        kind: "expense",
+        id: x.id,
+        day: businessDayKey(x.expenseDate),
+        accountId: x.moneyAccountId!,
+        amount: Number(x.amount),
+        category: x.category,
+        title: x.title,
+        branchId: x.branchId,
+        createdBy: x.createdBy?.name ?? x.createdBy?.username ?? null,
+        createdAt: x.createdAt,
+        voidedAt: x.voidedAt,
+        voidReason: x.voidReason,
+      }),
+    ),
     ...sales.map(
       (s): MoneyHistoryRow => ({
         kind: "sales",
@@ -238,7 +298,7 @@ export async function moneyHistory(
     ),
   ];
   rows.sort((a, b) => (a.day === b.day ? (a.kind === "sales" ? 1 : -1) : a.day < b.day ? 1 : -1));
-  return { rows, truncated: entries.length > limit };
+  return { rows, truncated: entries.length > limit || expenses.length > limit };
 }
 
 /**
@@ -247,6 +307,7 @@ export async function moneyHistory(
  */
 export function signedAmount(row: MoneyHistoryRow, accountId?: string): number {
   if (row.kind === "sales") return row.amount;
+  if (row.kind === "expense") return -row.amount;
   if (row.type === "TRANSFER") {
     if (!accountId) return 0;
     return row.toAccountId === accountId ? row.amount : -row.amount;

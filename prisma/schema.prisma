@@ -94,7 +94,8 @@ model User {
   shopOrdersRequested  ShopStockOrder[] @relation("ShopOrderRequester")
   shopOrdersReviewed   ShopStockOrder[] @relation("ShopOrderReviewer")
   finishedGoodsMovements FinishedGoodsMovement[]
-  expensesRecorded Expense[]
+  expensesRecorded Expense[] @relation("ExpenseCreatedBy")
+  expensesVoided   Expense[] @relation("ExpenseVoidedBy")
   moneyEntriesRecorded MoneyEntry[] @relation("MoneyEntryCreatedBy")
   moneyEntriesVoided   MoneyEntry[] @relation("MoneyEntryVoidedBy")
   activityLogs    ActivityLog[]
@@ -637,6 +638,9 @@ enum ExpenseCategory {
   MAINTENANCE
   SUPPLIES
   OTHER
+  COMMISSION
+  PETTY_CASH
+  LABOR
 }
 
 /// Shop / HQ operating expenses (separate from product COGS).
@@ -650,10 +654,19 @@ model Expense {
   expenseDate DateTime        @default(now())
   note        String?
   createdById String?
-  createdBy   User?           @relation(fields: [createdById], references: [id])
+  createdBy   User?           @relation("ExpenseCreatedBy", fields: [createdById], references: [id])
+  /// Money account it was paid from (e.g. the shop's cash box); null = not tracked.
+  moneyAccountId String?
+  moneyAccount   MoneyAccount? @relation(fields: [moneyAccountId], references: [id])
+  /// Expenses are never deleted: a mistake is voided with a reason.
+  voidedAt    DateTime?
+  voidReason  String?
+  voidedById  String?
+  voidedBy    User?           @relation("ExpenseVoidedBy", fields: [voidedById], references: [id])
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
 
+  @@index([moneyAccountId, expenseDate])
   @@index([branchId, expenseDate])
   @@index([expenseDate])
   @@index([category])
@@ -823,6 +836,7 @@ model MoneyAccount {
   isActive       Boolean          @default(true)
   entries        MoneyEntry[]     @relation("MoneyEntryAccount")
   transfersIn    MoneyEntry[]     @relation("MoneyEntryToAccount")
+  expensesPaid   Expense[]
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 

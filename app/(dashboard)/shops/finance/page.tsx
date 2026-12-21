@@ -7,7 +7,6 @@ import {
   FinanceShopCompareChart,
   FinanceTrendChart,
 } from "@/components/finance/finance-charts";
-import { ExpenseForm } from "@/components/shops/expense-form";
 import { Card } from "@/components/ui/card";
 import {
   computeShopCommission,
@@ -16,6 +15,7 @@ import {
 import { businessDayKeys, startOfBusinessDay } from "@/lib/business-time";
 import {
   expensesByBranch,
+  expensesByBranchAndCategory,
   expensesByCategory,
   expensesByDay,
 } from "@/lib/expense-metrics";
@@ -29,7 +29,10 @@ import {
   salesByDay,
   salesTotalsByBranch,
 } from "@/lib/sales-metrics";
-import { expenseCategoryLabels } from "@/lib/validations/expenses";
+import {
+  STAFF_EXPENSE_CATEGORIES,
+  expenseCategoryLabels,
+} from "@/lib/validations/expenses";
 import { paymentMethodLabels } from "@/lib/validations/sales";
 
 function parseShopIds(raw?: string): string[] {
@@ -98,6 +101,7 @@ export default async function FinancePage({
     expenseByDay,
     sales,
     staff,
+    expenseCells,
   ] = await Promise.all([
     salesTotalsByBranch(salesFilter),
     salesByDay(salesFilter),
@@ -124,6 +128,7 @@ export default async function FinancePage({
         branchId: { in: filterIds.length ? filterIds : ["__none__"] },
       },
     }),
+    expensesByBranchAndCategory(expenseFilter),
   ]);
 
   const totals = addTotals(byShop.values());
@@ -141,9 +146,6 @@ export default async function FinancePage({
 
   // Staff cost estimate: monthly salary * (days/30) + commission on that staff's shop sales.
   // Commission is branch-level (Sale.soldById is User, not Employee) — see lib/commission.ts.
-  const salaryPortion =
-    staff.reduce((sum, e) => sum + toNumber(e.monthlyBaseSalary), 0) *
-    (days / 30);
 
   const commissionByStaff = new Map(
     staff.map((e) => {
@@ -155,11 +157,29 @@ export default async function FinancePage({
       return [e.id, computeShopCommission(e, shopSales)] as const;
     }),
   );
-  const commissionPortion = Array.from(commissionByStaff.values()).reduce(
-    (sum, c) => sum + c,
-    0,
-  );
-  const staffCost = salaryPortion + commissionPortion;
+  // Salaries and commission a shop has already recorded as expenses are in
+  // operating expenses; only the part of the estimate not yet recorded is added
+  // here, per shop, so nothing is counted twice.
+  const recordedStaffByShop = new Map<string, number>();
+  for (const c of expenseCells) {
+    if (STAFF_EXPENSE_CATEGORIES.includes(c.category)) {
+      recordedStaffByShop.set(c.branchId, (recordedStaffByShop.get(c.branchId) ?? 0) + c.amount);
+    }
+  }
+  const estimateByShop = new Map<string, number>();
+  for (const e of staff) {
+    if (!e.branchId) continue;
+    const estimate = toNumber(e.monthlyBaseSalary) * (days / 30) + (commissionByStaff.get(e.id) ?? 0);
+    estimateByShop.set(e.branchId, (estimateByShop.get(e.branchId) ?? 0) + estimate);
+  }
+  const staffEstimate = Array.from(estimateByShop.values()).reduce((sum, v) => sum + v, 0);
+  const staffCost = categoryId
+    ? 0
+    : Array.from(estimateByShop.entries()).reduce(
+        (sum, [shopId, estimate]) =>
+          sum + Math.max(0, estimate - (recordedStaffByShop.get(shopId) ?? 0)),
+        0,
+      );
   const netAfterStaff = netBeforeStaff - staffCost;
 
   const byMethod: Record<string, number> = {
@@ -238,7 +258,12 @@ export default async function FinancePage({
       hint: `${marginPct.toFixed(1)}% margin`,
     },
     { label: "Operating expenses", amount: -expenseTotal || 0, tone: "muted" as const },
-    { label: "Staff (salary + commission)", amount: -staffCost || 0, tone: "muted" as const },
+    {
+      label: "Staff not yet recorded (estimate)",
+      amount: -staffCost || 0,
+      tone: "muted" as const,
+      hint: `Estimate ${formatEtb(staffEstimate)} less salaries and commission recorded as expenses`,
+    },
     {
       label: "Net profit",
       amount: netAfterStaff,
@@ -441,12 +466,15 @@ export default async function FinancePage({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <h2 className="mb-3 text-sm font-semibold">Record expense</h2>
-          <ExpenseForm
-            branches={allShops}
-            defaultBranchId={filterIds[0] ?? allShops[0]?.id}
-          />
+        <Card className="space-y-2">
+          <h2 className="text-sm font-semibold">Expenses</h2>
+          <p className="text-sm text-muted">
+            Shops record their own expenses. See every shop&apos;s expenses by
+            category, record one, or export them on the Expenses page.
+          </p>
+          <Link href="/shops/expenses" className="text-sm text-secondary hover:underline">
+            Open expenses
+          </Link>
         </Card>
         <Card>
           <h2 className="mb-3 text-sm font-semibold">

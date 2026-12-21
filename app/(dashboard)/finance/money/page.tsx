@@ -14,6 +14,7 @@ import { parseMoneyFilters, type MoneyFilterParams } from "@/lib/money-filters";
 import { roleHasPermission } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/rbac";
+import { expenseCategoryLabels } from "@/lib/validations/expenses";
 import { MONEY_ENTRY_TYPES, moneyEntryTypeLabels } from "@/lib/validations/money";
 
 export default async function MoneyMovementsPage({
@@ -36,6 +37,9 @@ export default async function MoneyMovementsPage({
   const selectedAccount = filter.accountId ? accountName.get(filter.accountId) : undefined;
 
   const live = history.rows.filter((r) => r.kind === "sales" || !r.voidedAt);
+  const shopNames = new Map(
+    (await prisma.branch.findMany({ select: { id: true, name: true } })).map((b) => [b.id, b.name]),
+  );
   const sumOf = (pick: (r: (typeof live)[number]) => boolean) =>
     live.filter(pick).reduce((s, r) => s + r.amount, 0);
   const summary = [
@@ -43,6 +47,7 @@ export default async function MoneyMovementsPage({
     { label: "Capital in", value: sumOf((r) => r.kind === "entry" && r.type === "CAPITAL_IN") },
     { label: "Other income", value: sumOf((r) => r.kind === "entry" && r.type === "OTHER_INCOME") },
     { label: "Owner drawings", value: -sumOf((r) => r.kind === "entry" && r.type === "OWNER_DRAWING") || 0 },
+    { label: "Expenses paid", value: -sumOf((r) => r.kind === "expense") || 0 },
   ];
   const net = live.reduce((s, r) => s + signedAmount(r, filter.accountId), 0);
 
@@ -94,6 +99,7 @@ export default async function MoneyMovementsPage({
             <Select id="type" name="type" defaultValue={filter.type ?? ""}>
               <option value="">Everything</option>
               <option value="SALES">Sale receipts</option>
+              <option value="EXPENSES">Shop expenses</option>
               {MONEY_ENTRY_TYPES.map((t) => (
                 <option key={t} value={t}>
                   {moneyEntryTypeLabels[t]}
@@ -114,7 +120,7 @@ export default async function MoneyMovementsPage({
         </form>
       </Card>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-6">
         {summary.map((s) => (
           <Card key={s.label}>
             <p className="text-xs font-medium uppercase text-muted">{s.label}</p>
@@ -151,7 +157,7 @@ export default async function MoneyMovementsPage({
             <tbody>
               {history.rows.map((r) => {
                 const amount = signedAmount(r, filter.accountId);
-                const voided = r.kind === "entry" && r.voidedAt;
+                const voided = r.kind !== "sales" && r.voidedAt;
                 return (
                   <tr key={r.id} className={`border-t border-border/50 align-top ${voided ? "opacity-60" : ""}`}>
                     <td className="whitespace-nowrap px-3 py-2 text-xs">{r.day}</td>
@@ -160,6 +166,20 @@ export default async function MoneyMovementsPage({
                         <>
                           <span className="font-medium">Sale receipts</span>
                           <div className="text-xs text-muted">{r.payments} payments, after returns</div>
+                        </>
+                      ) : r.kind === "expense" ? (
+                        <>
+                          <span className="font-medium">Expense · {expenseCategoryLabels[r.category]}</span>
+                          {voided && (
+                            <Badge variant="danger" className="ml-2">
+                              Voided
+                            </Badge>
+                          )}
+                          <div className="text-xs">{r.title}</div>
+                          <div className="text-xs text-muted">
+                            {[shopNames.get(r.branchId), r.createdBy ? `by ${r.createdBy}` : null].filter(Boolean).join(" · ")}
+                          </div>
+                          {voided && <div className="text-xs text-danger">Voided: {r.voidReason}</div>}
                         </>
                       ) : (
                         <>
