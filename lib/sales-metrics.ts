@@ -16,6 +16,7 @@ import { Prisma } from "@prisma/client";
 
 import { BUSINESS_TIME_ZONE } from "@/lib/business-time";
 import { prisma } from "@/lib/prisma";
+import { utcTimestamp } from "@/lib/sql-time";
 
 export type SalesFilter = {
   /** Shops to include. An empty list matches nothing. */
@@ -57,8 +58,8 @@ const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 function lineWhere(f: SalesFilter): Prisma.Sql {
   const parts = [
     Prisma.sql`s."branchId" IN (${Prisma.join(f.branchIds)})`,
-    Prisma.sql`s."createdAt" >= ${f.from}`,
-    Prisma.sql`s."createdAt" < ${f.to ?? new Date()}`,
+    Prisma.sql`s."createdAt" >= ${utcTimestamp(f.from)}`,
+    Prisma.sql`s."createdAt" < ${utcTimestamp(f.to ?? new Date())}`,
   ];
   if (f.categoryId) {
     parts.push(Prisma.sql`p."categoryId" = ${f.categoryId}`);

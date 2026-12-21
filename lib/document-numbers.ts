@@ -10,6 +10,7 @@ export const DOCUMENT_SERIES = {
   saleImport: { key: "sale_import", prefix: "IMP-", width: 6 },
   productionOrder: { key: "production_order", prefix: "PO-", width: 5 },
   shopOrder: { key: "shop_order", prefix: "SO-", width: 5 },
+  moneyEntry: { key: "money_entry", prefix: "MOV-", width: 6 },
 } as const;
 
 export type DocumentSeries = keyof typeof DOCUMENT_SERIES;

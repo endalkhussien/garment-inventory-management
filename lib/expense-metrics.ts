@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 
 import { BUSINESS_TIME_ZONE } from "@/lib/business-time";
 import { prisma } from "@/lib/prisma";
+import { utcTimestamp } from "@/lib/sql-time";
 
 export type ExpenseFilter = { branchIds: string[]; from: Date; to?: Date };
 
@@ -48,8 +49,8 @@ export async function expensesByDay(f: ExpenseFilter): Promise<Map<string, numbe
            COALESCE(SUM(e."amount"), 0) AS "amount"
     FROM "Expense" e
     WHERE e."branchId" IN (${Prisma.join(f.branchIds)})
-      AND e."expenseDate" >= ${f.from}
-      ${f.to ? Prisma.sql`AND e."expenseDate" < ${f.to}` : Prisma.empty}
+      AND e."expenseDate" >= ${utcTimestamp(f.from)}
+      ${f.to ? Prisma.sql`AND e."expenseDate" < ${utcTimestamp(f.to)}` : Prisma.empty}
     GROUP BY 1`;
   for (const r of rows) result.set(r.day, round2(Number(r.amount)));
   return result;

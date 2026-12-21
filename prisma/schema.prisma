@@ -55,6 +55,7 @@ model Branch {
   finishedGoodsMovements FinishedGoodsMovement[]
   expenses       Expense[]
   activityLogs   ActivityLog[]
+  moneyAccounts  MoneyAccount[]
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
 }
@@ -94,6 +95,8 @@ model User {
   shopOrdersReviewed   ShopStockOrder[] @relation("ShopOrderReviewer")
   finishedGoodsMovements FinishedGoodsMovement[]
   expensesRecorded Expense[]
+  moneyEntriesRecorded MoneyEntry[] @relation("MoneyEntryCreatedBy")
+  moneyEntriesVoided   MoneyEntry[] @relation("MoneyEntryVoidedBy")
   activityLogs    ActivityLog[]
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
@@ -697,6 +700,9 @@ model Sale {
   discountTotal   Decimal       @default(0) @db.Decimal(12, 2)
   /// Amount paid: subtotal - discountTotal. Negative for returns.
   total           Decimal       @db.Decimal(12, 2)
+  /// VAT included in total, worked out at the rate in force when sold
+  /// (later rate changes do not alter it). Negative for returns.
+  vatAmount       Decimal       @default(0) @db.Decimal(12, 2)
   isReturn        Boolean       @default(false)
   /// Receipt number from an external POS import (dedupe key per shop).
   externalRef     String?
@@ -787,7 +793,78 @@ model AppSetting {
   defaultMarginPercent         Decimal @default(30) @db.Decimal(6, 2)
   defaultFinishedGoodsReorderAt Int    @default(5)
   payrollDaysPerMonth          Int     @default(30)
+  /// VAT registered: selling prices include VAT at vatRatePercent.
+  vatRegistered                Boolean @default(true)
+  vatRatePercent               Decimal @default(15) @db.Decimal(5, 2)
   updatedAt                    DateTime @default(now()) @updatedAt
+}
+
+enum MoneyAccountKind {
+  CASH
+  BANK
+  MOBILE_MONEY
+}
+
+/// Where the business keeps money: a shop's cash box, a bank account, mobile money.
+model MoneyAccount {
+  id             String           @id @default(cuid())
+  name           String           @unique
+  kind           MoneyAccountKind
+  /// The shop this account belongs to (e.g. its cash box); null = whole business.
+  branchId       String?
+  branch         Branch?          @relation(fields: [branchId], references: [id])
+  /// Sale payments by this method land here: payments at this account's shop,
+  /// or at any shop without its own account for the method when branchId is null.
+  paymentMethod  PaymentMethod?
+  accountNumber  String?
+  /// Balance on openingDate; the balance counts everything from that day on.
+  openingBalance Decimal          @default(0) @db.Decimal(14, 2)
+  openingDate    DateTime
+  isActive       Boolean          @default(true)
+  entries        MoneyEntry[]     @relation("MoneyEntryAccount")
+  transfersIn    MoneyEntry[]     @relation("MoneyEntryToAccount")
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([paymentMethod, branchId])
+}
+
+enum MoneyEntryType {
+  CAPITAL_IN
+  OWNER_DRAWING
+  OTHER_INCOME
+  TRANSFER
+}
+
+/// A money movement not recorded elsewhere (sales and expenses have their own
+/// records). Never deleted: mistakes are voided with a reason.
+model MoneyEntry {
+  id          String         @id @default(cuid())
+  number      String         @unique
+  type        MoneyEntryType
+  /// Money comes into this account (capital, other income) or goes out of it
+  /// (drawing, transfer).
+  accountId   String
+  account     MoneyAccount   @relation("MoneyEntryAccount", fields: [accountId], references: [id])
+  /// Transfers only: the account the money goes to.
+  toAccountId String?
+  toAccount   MoneyAccount?  @relation("MoneyEntryToAccount", fields: [toAccountId], references: [id])
+  /// Always positive; the type says which way it moves.
+  amount      Decimal        @db.Decimal(14, 2)
+  entryDate   DateTime
+  description String
+  reference   String?
+  createdById String?
+  createdBy   User?          @relation("MoneyEntryCreatedBy", fields: [createdById], references: [id])
+  createdAt   DateTime       @default(now())
+  voidedAt    DateTime?
+  voidReason  String?
+  voidedById  String?
+  voidedBy    User?          @relation("MoneyEntryVoidedBy", fields: [voidedById], references: [id])
+
+  @@index([accountId, entryDate])
+  @@index([toAccountId, entryDate])
+  @@index([entryDate])
 }
 
 enum MaterialLotStatus {

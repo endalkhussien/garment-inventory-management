@@ -42,6 +42,8 @@ export async function updateAppSettings(
         defaultMarginPercent: new Prisma.Decimal(data.defaultMarginPercent),
         defaultFinishedGoodsReorderAt: data.defaultFinishedGoodsReorderAt,
         payrollDaysPerMonth: data.payrollDaysPerMonth,
+        vatRegistered: data.vatRegistered,
+        vatRatePercent: new Prisma.Decimal(data.vatRatePercent),
       },
       update: {
         companyName: data.companyName,
@@ -54,6 +56,8 @@ export async function updateAppSettings(
         defaultMarginPercent: new Prisma.Decimal(data.defaultMarginPercent),
         defaultFinishedGoodsReorderAt: data.defaultFinishedGoodsReorderAt,
         payrollDaysPerMonth: data.payrollDaysPerMonth,
+        vatRegistered: data.vatRegistered,
+        vatRatePercent: new Prisma.Decimal(data.vatRatePercent),
       },
     });
 
